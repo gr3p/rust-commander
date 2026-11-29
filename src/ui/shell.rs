@@ -56,6 +56,8 @@ pub struct PaneUi {
     pub list: gtk::ColumnView,
     /// The bar of the disk usage mode. Hidden when the mode is off.
     pub usage_col: gtk::ColumnViewColumn,
+    /// Info, after the fitted columns. Hidden until that pane is inside an archive.
+    pub archive_col: gtk::ColumnViewColumn,
     pub grid: gtk::GridView,
     pub store: gio::ListStore,
     pub selection: gtk::SingleSelection,
@@ -77,6 +79,8 @@ pub struct Shell {
     pub wait: gtk::DrawingArea,
     pub css: gtk::CssProvider,
     pub f_labels: Vec<String>,
+    // F5, F6 and F8. Grey while the active pane is inside an archive.
+    pub f_held: Vec<gtk::Button>,
     pub mode_bar: gtk::Stack,
     pub image_scale: gtk::Button,
     pub image_turn: gtk::Box,
@@ -184,6 +188,7 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     let fkey_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     fbar.append(&fkey_row);
     let mut f_labels = Vec::new();
+    let mut f_held = Vec::new();
     let mut shell_key = gtk::Label::new(Some("F9 Shell"));
     for (n, label) in [
         (1, "F1 Commands"),
@@ -204,6 +209,9 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
         button.add_css_class("fkey");
         button.set_hexpand(true);
         f_labels.push(label.to_string());
+        if matches!(n, 5 | 6 | 8) {
+            f_held.push(button.clone());
+        }
         let tx = sender.clone();
         if n == 9 {
             shell_key = text;
@@ -359,6 +367,7 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
         wait,
         css,
         f_labels,
+        f_held,
         mode_bar,
         image_scale,
         image_turn,
@@ -689,10 +698,12 @@ pub fn popup_rows(
         let name = gtk::Label::new(Some(item.label));
         name.set_halign(gtk::Align::Start);
         name.set_hexpand(true);
-        let keys = gtk::Label::new(Some(&rust_commander::commands::format_keys(item.keys)));
-        keys.add_css_class("menu-key");
         row.append(&name);
-        row.append(&keys);
+        if !item.keys.is_empty() {
+            let keys = gtk::Label::new(Some(&rust_commander::commands::format_keys(item.keys)));
+            keys.add_css_class("menu-key");
+            row.append(&keys);
+        }
         button.set_child(Some(&row));
         let menu = menu.downgrade();
         let act = item.act;
@@ -1082,7 +1093,7 @@ fn bind_header_clicks(
 pub fn header_titles(list: &gtk::ColumnView) -> Vec<gtk::Widget> {
     let mut titles = Vec::new();
     collect_titles(list.upcast_ref(), &mut titles);
-    titles.retain(|title| title_label(title).is_some_and(|label| !label.text().is_empty()));
+    titles.retain(|title| title_label(title).is_some_and(|label| super::row::is_fitted_title(label.text().as_str())));
     titles
 }
 
@@ -1420,6 +1431,7 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
     list.set_show_column_separators(true);
     let columns = row::file_columns(index, sender);
     let usage_col = columns[4].clone();
+    let archive_col = columns[7].clone();
     for col in &columns {
         list.append_column(col);
     }
@@ -1558,6 +1570,7 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
         stack,
         list,
         usage_col,
+        archive_col,
         grid,
         store,
         selection,

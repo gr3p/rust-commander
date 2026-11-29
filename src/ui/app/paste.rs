@@ -19,6 +19,9 @@ const FILE_CLIP: &[&str] = &[
 impl App {
     // The folder the list is showing. A file copied in Files lands here.
     pub(in crate::ui::app) fn paste_desktop(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let dest = self.state.tab(self.state.active).path.clone();
         let Some(clipboard) = gtk::gdk::Display::default().map(|display| display.clipboard()) else {
             self.status = "Nothing to paste".into();

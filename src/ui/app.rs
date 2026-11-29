@@ -152,6 +152,18 @@ struct ImageUi {
     generation: u64,
     token: u64,
     fit: bool,
+    // Bytes of one picture inside an archive. Fit re-decodes these instead of a path.
+    held: Option<Vec<u8>>,
+}
+
+struct BrowseWait {
+    generation: u64,
+    pane: PaneId,
+    token: u64,
+    file: PathBuf,
+    prefix: String,
+    aim: Option<String>,
+    readme: bool,
 }
 
 struct SettingsUi {
@@ -219,6 +231,9 @@ pub struct App {
     // generation is dropped.
     list_wait: Option<(Arc<std::sync::atomic::AtomicBool>, Instant)>,
     list_gen: u64,
+    browse_gen: u64,
+    browse_wait: Option<BrowseWait>,
+    member_gen: u64,
     lister_gen: u64,
     lister_draw: u64,
     image: Option<ImageUi>,
@@ -393,6 +408,9 @@ impl SimpleComponent for App {
             archive_wait: false,
             list_wait: None,
             list_gen: 0,
+            browse_gen: 0,
+            browse_wait: None,
+            member_gen: 0,
             meter: None,
             pending: None,
             queued: None,
@@ -724,6 +742,10 @@ impl App {
             Msg::CloseSettings => self.close_settings(),
             Msg::ArchiveListed(generation, result) => {
                 self.on_archive_listed(generation, result, sender)
+            }
+            Msg::BrowseListed(generation, result) => self.on_browse_listed(generation, result),
+            Msg::MemberView { generation, name, image, read } => {
+                self.show_member(generation, &name, image, read, sender)
             }
             Msg::UnpackPick(dest, names) => self.on_unpack_pick(dest, names, sender),
             Msg::PackPick(dest, opts) => {
@@ -1132,6 +1154,9 @@ impl App {
     }
 
     fn on_fkey(&mut self, n: u8, shift: bool, sender: &ComponentSender<Self>) {
+        if matches!(n, 4 | 5 | 6 | 7 | 8) && self.hold_archive() {
+            return;
+        }
         let tx = sender.input_sender().clone();
         match n {
             2 => self.refresh_active(sender),
@@ -1386,6 +1411,9 @@ impl App {
     }
 
     fn cursor_path(&self) -> Option<PathBuf> {
+        if self.inside_archive() {
+            return None;
+        }
         let id = self.state.active;
         let entry = self
             .state
@@ -1411,6 +1439,10 @@ impl App {
     }
 
     fn refresh_active(&mut self, sender: &ComponentSender<Self>) {
+        if self.inside_archive() {
+            self.open_archive(sender, false);
+            return;
+        }
         let id = self.state.active;
         let (path, token) = self.state.refresh(id);
         let tab = self.state.pane(id).active;
@@ -1418,7 +1450,162 @@ impl App {
         self.usage_after_refresh(id.index(), sender);
     }
 
+    fn inside_archive(&self) -> bool {
+        self.state.tab(self.state.active).packed.is_some()
+    }
+
+    fn paint_held_keys(&self) {
+        let on = !self.inside_archive();
+        for button in &self.shell.f_held {
+            if button.is_sensitive() != on {
+                button.set_sensitive(on);
+            }
+        }
+    }
+
+    fn hold_archive(&mut self) -> bool {
+        if self.inside_archive() {
+            self.status = "Inside an archive. F3 views a file. Alt+F9 unpacks.".into();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn open_archive(&mut self, sender: &ComponentSender<Self>, fresh: bool) {
+        if self.archive_wait || self.list_wait.is_some() || self.job.is_some() {
+            self.status = "Busy".into();
+            return;
+        }
+        let id = self.state.active;
+        let (file, prefix, aim, readme) = if fresh {
+            let Some(file) = self.file_under_cursor() else { return };
+            if rust_commander::archive::is_seven_zip(&file) && self.seven_zip().is_none() {
+                self.status = rust_commander::pack::SEVEN_ZIP_UNPACK.into();
+                return;
+            }
+            (file, String::new(), None, true)
+        } else {
+            let (file, prefix) = {
+                let Some(packed) = self.state.tab(id).packed.as_ref() else { return };
+                (packed.file.clone(), packed.prefix.clone())
+            };
+            let aim = self
+                .state
+                .cursor_entry(id)
+                .filter(|entry| entry.name.as_ref() != "..")
+                .map(|entry| entry.name.to_string());
+            (file, prefix, aim, false)
+        };
+        if rust_commander::archive::is_seven_zip(&file) && self.seven_zip().is_none() {
+            self.status = rust_commander::pack::SEVEN_ZIP_UNPACK.into();
+            return;
+        }
+        let token = self.state.tab(id).token;
+        self.browse_gen = self.browse_gen.wrapping_add(1);
+        let generation = self.browse_gen;
+        self.browse_wait = Some(BrowseWait { generation, pane: id, token, file: file.clone(), prefix, aim, readme });
+        self.status = "Reading archive".into();
+        self.archive_wait = true;
+        self.paint_wait();
+        let seven = self.seven_zip();
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let result = if rust_commander::archive::is_seven_zip(&file) {
+                rust_commander::archive::list_seven(&file, None, seven.as_deref(), &cancel)
+            } else {
+                rust_commander::archive::list_until(&file, None, &cancel)
+            };
+            tx.emit(Msg::BrowseListed(generation, result.map_err(|err| err.to_string())));
+        });
+    }
+
+    fn on_browse_listed(&mut self, generation: u64, result: Result<rust_commander::archive::Listed, String>) {
+        let Some(wait) = self.browse_wait.take() else { return };
+        if wait.generation != generation {
+            self.browse_wait = Some(wait);
+            return;
+        }
+        self.archive_wait = false;
+        self.paint_wait();
+        let listed = match result {
+            Ok(listed) => listed,
+            Err(err) => {
+                self.status = err;
+                return;
+            }
+        };
+        let empty = listed.members.is_empty();
+        let needs_password = listed.needs_password;
+        let opened = self.state.show_archive(wait.pane, wait.token, wait.file, listed.members, wait.prefix, wait.aim, wait.readme);
+        if !opened {
+            return;
+        }
+        if wait.readme {
+            self.drop_filter_box(wait.pane);
+        }
+        if empty {
+            self.status = "Archive is empty".into();
+        } else if needs_password {
+            self.status = "Encrypted files are hidden".into();
+        } else if self.status == "Reading archive" {
+            self.status.clear();
+        }
+        self.touch(wait.pane);
+        if self.state.quick_view && self.state.active == wait.pane {
+            self.state.preview_gen = self.state.preview_gen.wrapping_add(1);
+        }
+    }
+
+    fn activate_archive(&mut self, sender: &ComponentSender<Self>) {
+        let id = self.state.active;
+        let Some(entry) = self.state.cursor_entry(id).cloned() else { return };
+        if entry.name.as_ref() == ".." {
+            self.climb_or_leave(sender);
+            return;
+        }
+        if entry.is_dir() {
+            if self.state.open_archive_dir(id, entry.name.as_ref()) {
+                self.touch(id);
+                self.note_preview_target();
+            }
+            return;
+        }
+        if rust_commander::archive::can_browse(Path::new(entry.name.as_ref())) {
+            self.status = "Unpack to open an archive inside".into();
+            return;
+        }
+        self.open_member(sender);
+    }
+
+    fn climb_or_leave(&mut self, sender: &ComponentSender<Self>) {
+        let id = self.state.active;
+        match self.state.climb_archive(id) {
+            Some(true) => {
+                self.touch(id);
+                self.note_preview_target();
+            }
+            Some(false) => self.leave_archive(sender),
+            None => {}
+        }
+    }
+
+    fn leave_archive(&mut self, sender: &ComponentSender<Self>) {
+        let id = self.state.active;
+        if !self.state.close_archive(id) {
+            return;
+        }
+        let (path, token) = self.state.refresh(id);
+        let tab_index = self.state.pane(id).active;
+        self.spawn_load(sender, id, tab_index, path, token);
+    }
+
     fn go_up(&mut self, sender: &ComponentSender<Self>) {
+        if self.inside_archive() {
+            self.climb_or_leave(sender);
+            return;
+        }
         let Some((id, path, token)) = self.state.up() else {
             return;
         };
@@ -1431,11 +1618,19 @@ impl App {
             self.open_feed_hit(sender);
             return;
         }
+        if self.inside_archive() {
+            self.activate_archive(sender);
+            return;
+        }
         if self
             .file_under_cursor()
             .is_some_and(|path| jobs::is_check_file(&path))
         {
             self.start_verify(sender);
+            return;
+        }
+        if self.file_under_cursor().is_some_and(|path| rust_commander::archive::can_browse(&path)) {
+            self.open_archive(sender, true);
             return;
         }
         // A song plays in the built-in player. Ctrl+Enter is the way to the external one.
@@ -1549,6 +1744,9 @@ impl App {
     }
 
     fn open_external(&mut self, viewer: bool) {
+        if self.hold_archive() {
+            return;
+        }
         let Some(path) = self.file_under_cursor().or_else(|| {
             self.state.cursor_entry(self.state.active).map(|e| {
                 rust_commander::listing::entry_path(&self.state.tab(self.state.active).path, e)
@@ -1806,7 +2004,7 @@ impl App {
             let active = self.state.active == id;
             let show_terminal = self.state.panel_terminal && self.shell.shell_pane == Some(pane);
             let show_preview = self.state.quick_view && !active && !show_terminal;
-            let path = self.state.tab(id).path.display().to_string();
+            let path = self.state.location(id);
             let cursor = self.state.tab(id).cursor;
             let filter_on = !self.state.pane(id).filter.is_empty();
             let tab_titles: Vec<String> = self
@@ -1815,22 +2013,23 @@ impl App {
                 .tabs
                 .iter()
                 .map(|t| {
-                    t.path
+                    let shown = t.packed.as_ref().map(|packed| packed.file.as_path()).unwrap_or(t.path.as_path());
+                    shown
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "/".into())
                 })
                 .collect();
             let tab_active = self.state.pane(id).active;
+            self.paint_archive_column(pane);
             let pane_dirty = self.dirty[pane];
             let rows: Vec<(Entry, bool)> = if pane_dirty {
                 let vis = self.state.visible(id);
-                let dir = self.state.tab(id).path.clone();
                 let marked = self.state.tab(id).marked.clone();
                 vis.iter()
                     .map(|&i| {
                         let entry = self.state.tab(id).entries[i].clone();
-                        let path = rust_commander::listing::entry_path(&dir, &entry);
+                        let path = rust_commander::state::AppState::entry_mark(self.state.tab(id), &entry);
                         (entry, marked.contains(&path))
                     })
                     .collect()
@@ -1839,6 +2038,7 @@ impl App {
             };
             let usage = self.usage_modes[pane]
                 .as_ref()
+                .filter(|_| self.state.tab(id).packed.is_none())
                 .filter(|held| held.tab == tab_active && held.view.path == self.state.tab(id).path)
                 .map(|held| &held.view);
             let ui = &self.shell.panes[pane];
@@ -1912,6 +2112,9 @@ impl App {
             if pane_dirty {
                 rust_commander::log::info(&format!("list reload pane={pane} rows={}", rows.len()));
                 ui.store.remove_all();
+                let up = self.state.tab(id).packed.as_ref().filter(|packed| packed.prefix.is_empty()).and_then(|packed| {
+                    packed.file.file_name().map(|name| name.to_string_lossy().into_owned())
+                });
                 for (entry, marked) in &rows {
                     let obj = EntryObject::from_entry(
                         entry,
@@ -1919,6 +2122,7 @@ impl App {
                         *marked,
                         self.cfg.file_icons,
                         &crate::ui::iconpack::active(&self.cfg.icon_pack),
+                        up.as_deref(),
                     );
                     row::paint_usage_row(&obj, usage);
                     ui.store.append(&obj);
@@ -1958,6 +2162,7 @@ impl App {
             self.status.clear();
         }
         self.show_status();
+        self.paint_held_keys();
         self.paint_mode_bar();
         self.mark_drives();
         if self.shell.shell_hold.replace(false) {
@@ -2693,6 +2898,9 @@ impl App {
     }
 
     fn show_active_on_other(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let (dest, path, token) = self.state.mirror_to_other();
         let tab = self.state.pane(dest).active;
         self.spawn_load(sender, dest, tab, path, token);

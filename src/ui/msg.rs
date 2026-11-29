@@ -143,6 +143,13 @@ pub enum Msg {
     ToggleCursorFrame,
     CloseSettings,
     ArchiveListed(u64, Result<rust_commander::archive::Listed, String>),
+    BrowseListed(u64, Result<rust_commander::archive::Listed, String>),
+    MemberView {
+        generation: u64,
+        name: String,
+        image: bool,
+        read: Result<(Vec<u8>, bool), String>,
+    },
     UnpackPick(String, Vec<String>),
     PackPick(String, rust_commander::pack::Options),
     SetSevenZip(String),

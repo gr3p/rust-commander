@@ -118,7 +118,7 @@ impl App {
     }
 
     pub(in crate::ui::app) fn poll_dirs(&mut self, sender: &ComponentSender<Self>) {
-        if self.dir_busy || self.dir_poll.elapsed() < DIR_POLL {
+        if self.archive_wait || self.dir_busy || self.dir_poll.elapsed() < DIR_POLL {
             return;
         }
         self.dir_poll = Instant::now();
@@ -128,7 +128,7 @@ impl App {
                 continue;
             };
             let id = PaneId::from_index(pane);
-            if self.state.tab(id).feed || self.state.tab(id).path != watch.path {
+            if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != watch.path {
                 continue;
             }
             let token = self.state.tab(id).token;
@@ -164,7 +164,7 @@ impl App {
         self.dir_busy = false;
         for (pane, path, seen, mtime) in stamps {
             let id = PaneId::from_index(pane);
-            if self.state.tab(id).feed || self.state.tab(id).path != path {
+            if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != path {
                 continue;
             }
             let follow = {
@@ -194,8 +194,11 @@ impl App {
         path: &std::path::Path,
         sender: &ComponentSender<Self>,
     ) {
+        if self.archive_wait {
+            return;
+        }
         let id = PaneId::from_index(pane);
-        if self.state.tab(id).feed || self.state.tab(id).path != path {
+        if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != path {
             return;
         }
         let (path, token) = self.state.refresh(id);

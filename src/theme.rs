@@ -951,6 +951,13 @@ button.fkey {{
 button.fkey label {{
   min-width: 0;
 }}
+button.fkey:disabled {{
+  opacity: 0.45;
+}}
+label.archive-mark {{
+  color: {accent};
+  font-weight: 700;
+}}
 /* A dialog button is the fkey look with room around the text, unlike the tight bottom bar. */
 button.fkey.dialog-button {{
   padding: {dialog_pad};

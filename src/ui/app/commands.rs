@@ -78,7 +78,7 @@ impl App {
     }
 
     pub(in crate::ui::app) fn copy_panel_dir(&mut self) {
-        let text = self.state.tab(self.state.active).path.display().to_string();
+        let text = self.state.location(self.state.active);
         self.write_clipboard(&text, "Path copied");
     }
 
@@ -251,9 +251,8 @@ impl App {
 
     pub(in crate::ui::app) fn note_row_target(&mut self, pane: usize) {
         let id = PaneId::from_index(pane);
-        self.row_target = (self.state.active == id)
-            .then(|| self.state.cursor_entry(id).map(|entry| rust_commander::listing::entry_path(&self.state.tab(id).path, entry)))
-            .flatten();
+        let entry = (self.state.active == id).then(|| self.state.cursor_entry(id).cloned()).flatten();
+        self.row_target = entry.map(|entry| rust_commander::state::AppState::entry_mark(self.state.tab(id), &entry));
     }
 
     pub(in crate::ui::app) fn row_act(&mut self, pane: usize, act: RowAct, sender: &ComponentSender<Self>) {
@@ -269,11 +268,9 @@ impl App {
         // A click on a row that is not marked acts on that row alone. Marks are left alone.
         let row_only = target.as_ref().is_some_and(|target| !self.state.tab(id).marked.contains(target));
         let pos = target.and_then(|target| {
+            let vis = self.state.visible(id);
             let tab = self.state.tab(id);
-            self.state
-                .visible(id)
-                .iter()
-                .position(|&i| rust_commander::listing::entry_path(&tab.path, &tab.entries[i]) == target)
+            vis.iter().position(|&i| rust_commander::state::AppState::entry_mark(tab, &tab.entries[i]) == target)
         });
         // Paste fills the folder this pane shows. It does not use the clicked file.
         if act != RowAct::Paste {
@@ -292,20 +289,58 @@ impl App {
             RowAct::Open => self.activate_cursor(sender),
             RowAct::QuickView => self.show_quick_view(sender),
             RowAct::QuickEdit => self.edit_quick_file(sender),
-            RowAct::Copy => self.copy_one(sender),
+            RowAct::Copy => {
+                // Before the dialog, so closing it returns here and not to the other pane.
+                self.focus_list();
+                self.copy_one(sender);
+            }
             RowAct::Move => self.move_one(sender),
             RowAct::Rename => self.on_fkey(6, true, sender),
             RowAct::Pack => self.pack_one(sender),
             RowAct::Unpack => self.begin_unpack(true, sender),
             RowAct::Trash => self.trash_one(sender),
             RowAct::CopyPath => self.copy_cursor_path(),
+            RowAct::CopyName => self.copy_cursor_name(),
             RowAct::Properties => self.show_properties(sender),
             RowAct::PlayerSend => self.audio_send(row_only, sender),
             RowAct::PlayerAdd => self.audio_add(row_only, sender),
         }
+        // The menu popover moves focus to the other pane as it closes.
+        if matches!(act, RowAct::Copy | RowAct::CopyPath | RowAct::CopyName) {
+            self.keep_pane();
+        }
+    }
+
+    // The list the menu acted on keeps the keys. A dialog gets them back when it closes.
+    fn keep_pane(&self) {
+        let index = self.state.active.index();
+        let list = self.shell.panes[index].list.clone();
+        let grid = self.shell.panes[index].grid.clone();
+        let thumbs = self.thumbs_shown();
+        let grab = std::rc::Rc::new(move || {
+            if thumbs {
+                grid.grab_focus();
+            } else {
+                list.grab_focus();
+            }
+        });
+        if let Some(dialog) = &self.dialog {
+            let grab = std::rc::Rc::clone(&grab);
+            dialog.connect_close_request(move |_| {
+                let grab = std::rc::Rc::clone(&grab);
+                gtk::glib::idle_add_local_once(move || grab());
+                gtk::glib::Propagation::Proceed
+            });
+            return;
+        }
+        self.focus_list();
+        gtk::glib::idle_add_local_once(move || grab());
     }
 
     fn copy_one(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let Some(src) = self.cursor_path() else {
             self.status = "Nothing selected".into();
             return;
@@ -317,6 +352,9 @@ impl App {
     }
 
     fn move_one(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let Some(src) = self.cursor_path() else {
             self.status = "Nothing selected".into();
             return;
@@ -328,6 +366,9 @@ impl App {
     }
 
     fn pack_one(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let Some(path) = self.cursor_path() else {
             self.status = "Nothing selected".into();
             return;
@@ -342,6 +383,9 @@ impl App {
     }
 
     fn trash_one(&mut self, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let Some(src) = self.cursor_path() else {
             self.status = "Nothing selected".into();
             return;
@@ -359,5 +403,18 @@ impl App {
             return;
         };
         self.write_clipboard(&path.display().to_string(), "Path copied");
+    }
+
+    fn copy_cursor_name(&mut self) {
+        let Some(name) = self
+            .state
+            .cursor_entry(self.state.active)
+            .filter(|entry| entry.name.as_ref() != "..")
+            .map(|entry| entry.name.to_string())
+        else {
+            self.status = "Nothing selected".into();
+            return;
+        };
+        self.write_clipboard(&name, "Name copied");
     }
 }

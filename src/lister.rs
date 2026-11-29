@@ -28,6 +28,7 @@ pub struct Reader {
     pub len: u64,
     pub offset: u64,
     pub bytes_read: u64,
+    mem: Option<Vec<u8>>,
 }
 
 impl Reader {
@@ -42,7 +43,18 @@ impl Reader {
             len: meta.len(),
             offset: 0,
             bytes_read: 0,
+            mem: None,
         })
+    }
+
+    /// A file that lives in an archive. `name` is only the display name.
+    pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Self {
+        let len = bytes.len() as u64;
+        Self { path: PathBuf::from(name), len, offset: 0, bytes_read: 0, mem: Some(bytes) }
+    }
+
+    pub fn is_memory(&self) -> bool {
+        self.mem.is_some()
     }
 
     pub fn path(&self) -> &Path {
@@ -54,6 +66,12 @@ impl Reader {
     }
 
     pub fn read_window(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(mem) = &self.mem {
+            let start = self.offset.min(self.len) as usize;
+            let end = (start + WINDOW).min(mem.len());
+            self.bytes_read += (end - start) as u64;
+            return Ok(mem[start..end].to_vec());
+        }
         let mut buf = vec![0u8; WINDOW];
         let start = self.offset.min(self.len);
         let mut file = File::open(&self.path)?;
@@ -71,6 +89,11 @@ impl Reader {
     }
 
     fn read_all(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(mem) = &self.mem {
+            let end = (JSON_MAX as usize + 1).min(mem.len());
+            self.bytes_read += end as u64;
+            return Ok(mem[..end].to_vec());
+        }
         let file = File::open(&self.path)?;
         let mut buf = Vec::new();
         file.take(JSON_MAX + 1).read_to_end(&mut buf)?;

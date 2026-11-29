@@ -44,6 +44,14 @@ enum Step {
     Forward,
 }
 
+/// The panel is showing the inside of an archive. `path` stays the real folder that holds `file`.
+#[derive(Clone, Debug)]
+pub struct Packed {
+    pub file: PathBuf,
+    pub prefix: String,
+    pub members: Vec<crate::archive::Member>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub path: PathBuf,
@@ -55,6 +63,7 @@ pub struct Tab {
     pub token: u64,
     /// Flat hit list. Entry paths are absolute (`FEED`), not children of `path`.
     pub feed: bool,
+    pub packed: Option<Packed>,
     // The tab stays in the old folder until the listing for `token` arrives.
     pending: Option<(PathBuf, Step)>,
     // File the cursor lands on when the pending listing arrives.
@@ -72,6 +81,7 @@ impl Tab {
             forward: Vec::new(),
             token: fresh_token(),
             feed: false,
+            packed: None,
             pending: None,
             aim: None,
         }
@@ -203,6 +213,7 @@ impl AppState {
         tab.pending = None;
         tab.aim = None;
         tab.feed = true;
+        tab.packed = None;
         tab.entries = entries;
         tab.cursor = 0;
         tab.marked.clear();
@@ -219,7 +230,123 @@ impl AppState {
         tab.cursor = tab.cursor.min(len.saturating_sub(1));
     }
 
+    pub fn location(&self, id: PaneId) -> String {
+        let tab = self.tab(id);
+        if let Some(packed) = &tab.packed {
+            crate::archive::location(&packed.file, &packed.prefix)
+        } else {
+            tab.path.display().to_string()
+        }
+    }
+
+    /// Mark key for a row. Inside an archive it is not a file in the real folder.
+    pub fn entry_mark(tab: &Tab, entry: &Entry) -> PathBuf {
+        if let Some(packed) = &tab.packed {
+            if entry.name.as_ref() != ".." {
+                return crate::archive::mark_path(&packed.file, &packed.prefix, entry.name.as_ref());
+            }
+        }
+        listing::entry_path(&tab.path, entry)
+    }
+
+    pub fn show_archive(
+        &mut self,
+        id: PaneId,
+        token: u64,
+        file: PathBuf,
+        members: Vec<crate::archive::Member>,
+        prefix: String,
+        aim: Option<String>,
+        readme: bool,
+    ) -> bool {
+        let show_hidden = self.show_hidden;
+        let pane = self.pane_mut(id);
+        let sort = pane.sort;
+        let ascending = pane.ascending;
+        if readme {
+            pane.filter.clear();
+        }
+        let filter = if readme { String::new() } else { pane.filter.clone() };
+        let entries = crate::archive::browse_entries(&members, &prefix);
+        let visible = listing::visible_indices(&entries, sort, ascending, show_hidden, &filter);
+        let cursor = if let Some(name) = aim.as_deref() {
+            visible.iter().position(|&slot| entries[slot].name.as_ref() == name).unwrap_or(0)
+        } else if readme {
+            visible.iter().position(|&slot| crate::archive::is_readme(entries[slot].name.as_ref())).unwrap_or(0)
+        } else {
+            0
+        };
+        let Some(tab) = pane.tabs.iter_mut().find(|tab| tab.token == token) else {
+            return false;
+        };
+        tab.token = fresh_token();
+        tab.pending = None;
+        tab.aim = None;
+        tab.feed = false;
+        tab.packed = Some(Packed { file, prefix, members });
+        tab.entries = entries;
+        tab.cursor = cursor;
+        tab.marked.clear();
+        true
+    }
+
+    pub fn open_archive_dir(&mut self, id: PaneId, folder: &str) -> bool {
+        let prefix = {
+            let Some(packed) = &self.tab(id).packed else { return false };
+            format!("{}/", crate::archive::member_name(&packed.prefix, folder))
+        };
+        self.retarget_archive(id, prefix, None)
+    }
+
+    /// `Some(true)` moved up inside the archive. `Some(false)` is the root, so the caller leaves.
+    pub fn climb_archive(&mut self, id: PaneId) -> Option<bool> {
+        let next = {
+            let packed = self.tab(id).packed.as_ref()?;
+            crate::archive::prefix_up(&packed.prefix)
+        };
+        let Some(prefix) = next else { return Some(false) };
+        self.retarget_archive(id, prefix, None).then_some(true)
+    }
+
+    fn retarget_archive(&mut self, id: PaneId, prefix: String, aim: Option<String>) -> bool {
+        let show_hidden = self.show_hidden;
+        let pane = self.pane_mut(id);
+        let sort = pane.sort;
+        let ascending = pane.ascending;
+        let filter = pane.filter.clone();
+        let tab = pane.tab_mut();
+        let entries = {
+            let Some(packed) = tab.packed.as_ref() else { return false };
+            crate::archive::browse_entries(&packed.members, &prefix)
+        };
+        let visible = listing::visible_indices(&entries, sort, ascending, show_hidden, &filter);
+        let cursor = aim
+            .as_deref()
+            .and_then(|name| visible.iter().position(|&slot| entries[slot].name.as_ref() == name))
+            .unwrap_or(0);
+        let Some(packed) = tab.packed.as_mut() else { return false };
+        packed.prefix = prefix;
+        tab.entries = entries;
+        tab.cursor = cursor;
+        tab.marked.clear();
+        true
+    }
+
+    /// Drops the archive view and aims the cursor at the archive file when the folder reloads.
+    pub fn close_archive(&mut self, id: PaneId) -> bool {
+        let tab = self.tab_mut(id);
+        let Some(packed) = tab.packed.take() else { return false };
+        tab.marked.clear();
+        if let Some(name) = packed.file.file_name() {
+            tab.aim = Some(name.to_string_lossy().into_owned());
+        }
+        true
+    }
+
     pub fn selected_paths(&self, id: PaneId) -> Vec<PathBuf> {
+        if self.tab(id).packed.is_some() {
+            return Vec::new();
+        }
         let dir = self.tab(id).path.clone();
         let marked_set = self.tab(id).marked.clone();
         let vis = self.visible(id);
@@ -254,15 +381,15 @@ impl AppState {
     pub fn toggle_visible_marks(&mut self) -> bool {
         let id = self.active;
         let vis = self.visible(id);
-        let dir = self.tab(id).path.clone();
         let paths: Vec<PathBuf> = vis
             .iter()
             .filter_map(|&i| {
-                let entry = &self.tab(id).entries[i];
+                let tab = self.tab(id);
+                let entry = &tab.entries[i];
                 if entry.name.as_ref() == ".." {
                     return None;
                 }
-                Some(listing::entry_path(&dir, entry))
+                Some(Self::entry_mark(tab, entry))
             })
             .collect();
         if paths.is_empty() {
@@ -292,11 +419,14 @@ impl AppState {
         let Some(&idx) = vis.get(cursor) else {
             return;
         };
-        let entry = &self.tab(id).entries[idx];
-        if entry.name.as_ref() == ".." {
-            return;
-        }
-        let path = listing::entry_path(&self.tab(id).path, entry);
+        let path = {
+            let tab = self.tab(id);
+            let entry = &tab.entries[idx];
+            if entry.name.as_ref() == ".." {
+                return;
+            }
+            Self::entry_mark(tab, entry)
+        };
         let tab = self.tab_mut(id);
         if !tab.marked.insert(path.clone()) {
             tab.marked.remove(&path);
@@ -393,6 +523,7 @@ impl AppState {
             tab.commit(path, step);
         }
         tab.feed = false;
+        tab.packed = None;
         tab.entries = entries;
         let shown = if left { "" } else { filter.as_str() };
         let visible = listing::visible_indices(&tab.entries, sort, ascending, show_hidden, shown);
@@ -659,5 +790,29 @@ mod tests {
         state.pane_mut(PaneId::Left).filter = "a".into();
         assert!(!state.toggle_visible_marks());
         assert!(state.tab(PaneId::Left).marked.is_empty());
+    }
+
+    #[test]
+    fn archive_rows_are_not_files_in_the_folder() {
+        let mut state = AppState::new("/left".into(), "/right".into());
+        let token = state.tab(PaneId::Left).token;
+        let members = vec![
+            crate::archive::Member { name: "README.md".into(), size: 5, dir: false },
+            crate::archive::Member { name: "src/main.rs".into(), size: 2, dir: false },
+        ];
+        assert!(state.show_archive(PaneId::Left, token, "/left/notes.zip".into(), members, String::new(), None, true));
+        let cursor = state.tab(PaneId::Left).cursor;
+        let slot = state.visible(PaneId::Left)[cursor];
+        assert_eq!(state.tab(PaneId::Left).entries[slot].name.as_ref(), "README.md");
+        state.toggle_mark();
+        assert!(state.tab(PaneId::Left).marked.contains(&PathBuf::from("/left/notes.zip/README.md")));
+        assert!(state.selected_paths(PaneId::Left).is_empty());
+        let src = state.visible(PaneId::Left).iter().position(|&slot| state.tab(PaneId::Left).entries[slot].name.as_ref() == "src").unwrap();
+        state.set_cursor(src);
+        assert!(state.open_archive_dir(PaneId::Left, "src"));
+        assert!(state.tab(PaneId::Left).entries.iter().any(|entry| entry.name.as_ref() == "main.rs"));
+        assert_eq!(state.climb_archive(PaneId::Left), Some(true));
+        assert_eq!(state.climb_archive(PaneId::Left), Some(false));
+        assert_eq!(state.location(PaneId::Left), "/left/notes.zip/");
     }
 }

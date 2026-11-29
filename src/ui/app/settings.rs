@@ -32,6 +32,10 @@ const SCROLLBAR: i32 = 16;
 const GLYPH_COLUMN: i32 = 12;
 const PANED_HANDLE: i32 = 1;
 
+fn is_data_column(col: &gtk::ColumnViewColumn) -> bool {
+    col.title().is_some_and(|title| crate::ui::row::is_fitted_title(title.as_str()))
+}
+
 /// What the columns of one pane need: the width that shows the widest cell in each, and the least that Name gets.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui::app) struct ColumnPlan {
@@ -171,9 +175,28 @@ impl App {
             return 0;
         }
         let side = if pane == 0 { paned.position() } else { total - paned.position() - PANED_HANDLE };
-        // The usage bar comes out of the same room, so Name and the small columns give way for it.
+        // The usage bar and the archive column come out of the same room, so Name and the small columns give way.
         let usage = if self.shell.panes[pane].usage_col.is_visible() { crate::ui::row::USAGE_WIDTH } else { 0 };
-        side - PANE_FRAME - SCROLLBAR - GLYPH_COLUMN - usage
+        let archive = if self.shell.panes[pane].archive_col.is_visible() { self.shell.panes[pane].archive_col.fixed_width() } else { 0 };
+        side - PANE_FRAME - SCROLLBAR - GLYPH_COLUMN - usage - archive
+    }
+
+    // Info sits after the five fitted columns. Show it, at the width of the word, only inside an archive.
+    pub(in crate::ui::app) fn paint_archive_column(&self, pane: usize) {
+        let on = self.state.tab(PaneId::from_index(pane)).packed.is_some();
+        let col = &self.shell.panes[pane].archive_col;
+        if on {
+            let width = (self.text_px(pane, "Archive").max(self.text_px(pane, "Info")) + HEADER_EXTRA).max(crate::ui::row::ARCHIVE_WIDTH);
+            if col.fixed_width() != width {
+                SIZING.store(true, Ordering::Relaxed);
+                col.set_fixed_width(width);
+                SIZING.store(false, Ordering::Relaxed);
+            }
+        }
+        if col.is_visible() != on {
+            col.set_visible(on);
+            self.shell.panes[pane].list.queue_resize();
+        }
     }
 
     pub(in crate::ui::app) fn refit_columns(&mut self) {
@@ -196,7 +219,7 @@ impl App {
         let mut data = 0;
         for i in 0..cols.n_items() {
             let Some(col) = cols.item(i).and_then(|obj| obj.downcast::<gtk::ColumnViewColumn>().ok()) else { continue };
-            if col.title().map(|title| title.is_empty()).unwrap_or(true) {
+            if !is_data_column(&col) {
                 continue;
             }
             let Some(width) = widths.get(data) else { break };
@@ -220,7 +243,7 @@ impl App {
         let mut taken = 0;
         for i in 0..cols.n_items() {
             if let Some(col) = cols.item(i).and_then(|obj| obj.downcast::<gtk::ColumnViewColumn>().ok()) {
-                if col.title().map(|title| title.is_empty()).unwrap_or(true) {
+                if !is_data_column(&col) {
                     continue;
                 }
                 if !out.is_empty() && col.is_visible() {
@@ -240,7 +263,7 @@ impl App {
         let cols = self.shell.panes[pane].list.columns();
         (0..cols.n_items())
             .filter_map(|i| cols.item(i).and_then(|obj| obj.downcast::<gtk::ColumnViewColumn>().ok()))
-            .filter(|col| col.title().is_some_and(|title| !title.is_empty()))
+            .filter(|col| is_data_column(col))
             .map(|col| col.is_visible())
             .collect()
     }

@@ -283,12 +283,16 @@ impl App {
         Some(out)
     }
 
-    fn seven_zip(&self) -> Option<PathBuf> {
+    pub(in crate::ui::app) fn seven_zip(&self) -> Option<PathBuf> {
         rust_commander::pack::find_program(&self.cfg.seven_zip, rust_commander::pack::names(rust_commander::pack::Format::SevenZ))
     }
 
     pub(in crate::ui::app) fn begin_unpack(&mut self, pick: bool, sender: &ComponentSender<Self>) {
-        let Some(path) = self.file_under_cursor() else {
+        let path = if let Some(packed) = &self.state.tab(self.state.active).packed {
+            packed.file.clone()
+        } else if let Some(path) = self.file_under_cursor() {
+            path
+        } else {
             self.status = "Not an archive".into();
             return;
         };
@@ -596,6 +600,9 @@ impl App {
     }
 
     pub(in crate::ui::app) fn start_pack(&mut self, here: bool, sender: &ComponentSender<Self>) {
+        if self.hold_archive() {
+            return;
+        }
         let sources = self.state.selected_paths(self.state.active);
         if sources.is_empty() {
             self.status = "Nothing selected".into();
@@ -1024,6 +1031,10 @@ impl App {
                 }
             }
         }
+        if let Some((_, view)) = log {
+            // The log took the keys while the check ran. Leave them on Close.
+            view.set_can_focus(false);
+        }
         if let Some(button) = window_button(win) {
             button.set_label("Close");
             let weak = win.downgrade();
@@ -1032,6 +1043,7 @@ impl App {
                     win.close();
                 }
             });
+            focus_ok(win, &button);
         }
     }
 

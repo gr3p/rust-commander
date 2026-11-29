@@ -292,7 +292,15 @@ impl App {
             self.status = "Busy".into();
             return;
         }
-        let Some(path) = self.cursor_path().filter(|path| rust_commander::archive::is_testable(path)) else {
+        let path = if let Some(file) = self.state.tab(self.state.active).packed.as_ref().map(|packed| packed.file.clone()) {
+            file
+        } else if let Some(path) = self.cursor_path() {
+            path
+        } else {
+            self.status = "Not an archive".into();
+            return;
+        };
+        if !rust_commander::archive::is_testable(&path) {
             self.status = "Not an archive".into();
             return;
         };

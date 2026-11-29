@@ -19,6 +19,10 @@ use super::{App, ImageUi, ListerUi, QuickEdit};
 
 impl App {
     pub(in crate::ui::app) fn open_viewer(&mut self, sender: &ComponentSender<Self>) {
+        if self.inside_archive() {
+            self.open_member(sender);
+            return;
+        }
         let image = self
             .state
             .cursor_entry(self.state.active)
@@ -35,6 +39,11 @@ impl App {
         let id = self.state.active;
         let files = self.image_files(id);
         let Some(index) = files.iter().position(|item| item == &path) else { return };
+        self.present_image(files, index, None, sender);
+    }
+
+    fn present_image(&mut self, files: Vec<PathBuf>, index: usize, held: Option<Vec<u8>>, sender: &ComponentSender<Self>) {
+        let Some(path) = files.get(index).cloned() else { return };
         if !self.close_lister() {
             return;
         }
@@ -87,7 +96,7 @@ impl App {
             gtk::glib::Propagation::Proceed
         });
         window.present();
-        let ui = ImageUi { window, picture, scroll, bar, scale, files, index, generation: 0, token, fit: true, wait };
+        let ui = ImageUi { window, picture, scroll, bar, scale, files, index, generation: 0, token, fit: true, wait, held };
         apply_image_scale(&ui);
         self.image = Some(ui);
         self.load_image(sender);
@@ -98,6 +107,31 @@ impl App {
         let generation = self.image_gen;
         let Some(ui) = self.image.as_mut() else { return };
         ui.generation = generation;
+        let held = ui.held.clone();
+        let fit = ui.fit;
+        if let Some(bytes) = held {
+            let title = ui.files.get(ui.index).map(|path| path.display().to_string()).unwrap_or_default();
+            ui.window.set_title(Some(&title));
+            crate::ui::row::set_dot_spin(&ui.wait, true);
+            let live = Arc::clone(&self.image_live);
+            live.store(generation, Ordering::Relaxed);
+            let tx = sender.input_sender().clone();
+            std::thread::spawn(move || {
+                if live.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                let edge = if fit { imageview::MAX_EDGE } else { u32::MAX };
+                let body = match imageview::decode_bytes(&bytes, edge) {
+                    Ok(img) => PreviewBody::Image { width: img.width, height: img.height, pixels: img.pixels },
+                    Err(err) => PreviewBody::Text(err),
+                };
+                if live.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                tx.emit(Msg::ImageReady { generation, body });
+            });
+            return;
+        }
         let Some(path) = ui.files.get(ui.index).cloned() else { return };
         let fit = ui.fit;
         crate::ui::row::set_dot_spin(&ui.wait, true);
@@ -348,6 +382,10 @@ impl App {
 
     pub(in crate::ui::app) fn start_lister_edit(&mut self) {
         let Some(lister) = self.lister.as_ref() else { return };
+        if lister.reader.is_memory() {
+            self.status = "Cannot edit a file inside an archive".into();
+            return;
+        }
         if lister.mode != ViewMode::Text {
             self.status = "Edit is for text".into();
             return;
@@ -463,6 +501,10 @@ impl App {
     fn toggle_pane_edit(&mut self, sender: &ComponentSender<Self>) {
         if self.shell.editing.get() {
             self.leave_quick_edit(sender);
+            return;
+        }
+        if self.inside_archive() {
+            self.note_quick("Cannot edit a file inside an archive");
             return;
         }
         if !self.state.quick_view || self.cursor_is_image() || self.file_under_cursor().is_some_and(|path| rust_commander::archive::is_archive(&path)) {
@@ -772,6 +814,10 @@ impl App {
             self.paint_preview();
             return;
         }
+        if self.inside_archive() {
+            self.preview_member(sender, generation, preview_pane);
+            return;
+        }
         let Some(path) = self.file_under_cursor() else {
             let text = self
                 .state
@@ -827,11 +873,17 @@ impl App {
         let live = Arc::clone(&self.preview_live);
         live.store(generation, Ordering::Relaxed);
         crate::ui::row::set_dot_spin(&self.shell.panes[preview_pane].preview_wait, true);
+        let seven = self.seven_zip();
         std::thread::spawn(move || {
             if live.load(Ordering::Relaxed) != generation {
                 return;
             }
-            let text = if rust_commander::archive::is_archive(&path) {
+            let text = if rust_commander::archive::is_seven_zip(&path) {
+                match rust_commander::archive::list_seven(&path, None, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false)) {
+                    Ok(listed) => rust_commander::archive::format_listed(&path, &listed),
+                    Err(err) => format!("{}\n\n{err}\n", path.file_name().and_then(|name| name.to_str()).unwrap_or("archive")),
+                }
+            } else if rust_commander::archive::is_archive(&path) {
                 rust_commander::archive::contents(&path)
             } else {
                 match lister::Reader::open(&path) {
@@ -859,13 +911,136 @@ impl App {
 
     pub(in crate::ui::app) fn preview_syntax(&self) -> (bool, String) {
         let name = self
-            .file_under_cursor()
-            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+            .state
+            .cursor_entry(self.state.active)
+            .filter(|entry| entry.name.as_ref() != "..")
+            .map(|entry| entry.name.to_string())
             .unwrap_or_default();
         (self.cfg.syntax_highlight && self.charset == Charset::Utf8, name)
     }
 
+    pub(in crate::ui::app) fn open_member(&mut self, sender: &ComponentSender<Self>) {
+        let id = self.state.active;
+        let (file, prefix) = {
+            let Some(packed) = self.state.tab(id).packed.as_ref() else { return };
+            (packed.file.clone(), packed.prefix.clone())
+        };
+        let Some(entry) = self.state.cursor_entry(id) else { return };
+        if entry.is_dir() || entry.name.as_ref() == ".." {
+            return;
+        }
+        if rust_commander::archive::can_browse(std::path::Path::new(entry.name.as_ref())) {
+            self.status = "Unpack to open an archive inside".into();
+            return;
+        }
+        let label = entry.name.to_string();
+        let name = rust_commander::archive::member_name(&prefix, &label);
+        let image = imageview::is_image(&label);
+        let seven = self.seven_zip();
+        self.member_gen = self.member_gen.wrapping_add(1);
+        let generation = self.member_gen;
+        self.lister_wait = true;
+        self.paint_wait();
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let read = rust_commander::archive::read_member(&file, &name, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false))
+                .map(|piece| (piece.bytes, piece.truncated))
+                .map_err(|err| err.to_string());
+            tx.emit(Msg::MemberView { generation, name: label, image, read });
+        });
+    }
+
+    pub(in crate::ui::app) fn show_member(
+        &mut self,
+        generation: u64,
+        name: &str,
+        image: bool,
+        read: Result<(Vec<u8>, bool), String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        if generation != self.member_gen {
+            return;
+        }
+        self.lister_wait = false;
+        self.paint_wait();
+        let (bytes, truncated) = match read {
+            Ok(read) => read,
+            Err(err) => {
+                self.status = err;
+                return;
+            }
+        };
+        if image {
+            self.present_image(vec![PathBuf::from(name)], 0, Some(bytes), sender);
+            return;
+        }
+        let mut reader = lister::Reader::from_bytes(name, bytes);
+        let mut text = lister::render_reader(&mut reader, ViewMode::Text, self.charset).unwrap_or_else(|err| err.to_string());
+        if truncated {
+            text.push_str("\n\nStopped at 8 MB. Alt+F9 unpacks the whole file.\n");
+        }
+        self.lister_gen = self.lister_gen.wrapping_add(1);
+        let generation = self.lister_gen;
+        self.show_lister(generation, Ok((reader, text)), sender);
+    }
+
+    fn preview_member(&mut self, sender: &ComponentSender<Self>, generation: u64, preview_pane: usize) {
+        let id = self.state.active;
+        let (file, prefix) = {
+            let Some(packed) = self.state.tab(id).packed.as_ref() else { return };
+            (packed.file.clone(), packed.prefix.clone())
+        };
+        let Some(entry) = self.state.cursor_entry(id).cloned() else { return };
+        if entry.name.as_ref() == ".." || entry.is_dir() {
+            let text = if entry.is_dir() && entry.name.as_ref() != ".." {
+                format!("{}/", entry.name)
+            } else {
+                String::new()
+            };
+            self.preview.set_body(PreviewBody::Text(text));
+            self.paint_preview();
+            return;
+        }
+        let label = entry.name.to_string();
+        let member = rust_commander::archive::member_name(&prefix, &label);
+        let charset = self.charset;
+        let seven = self.seven_zip();
+        let image = imageview::is_image(&label);
+        let edge = if self.quick_fit { imageview::MAX_EDGE } else { u32::MAX };
+        let tx = sender.input_sender().clone();
+        let live = Arc::clone(&self.preview_live);
+        live.store(generation, Ordering::Relaxed);
+        crate::ui::row::set_dot_spin(&self.shell.panes[preview_pane].preview_wait, true);
+        std::thread::spawn(move || {
+            if live.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let body = match rust_commander::archive::read_member(&file, &member, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false)) {
+                Ok(piece) if image => match imageview::decode_bytes(&piece.bytes, edge) {
+                    Ok(img) => PreviewBody::Image { width: img.width, height: img.height, pixels: img.pixels },
+                    Err(err) => PreviewBody::Text(err),
+                },
+                Ok(piece) => {
+                    let shown = &piece.bytes[..piece.bytes.len().min(lister::WINDOW)];
+                    let chosen = lister::choose_charset(&label, shown, charset);
+                    let mut text = lister::render(ViewMode::Text, chosen, shown, 0);
+                    if piece.truncated || piece.bytes.len() > lister::WINDOW {
+                        text.push_str("\n\nF3 reads more of this file.\n");
+                    }
+                    PreviewBody::Text(text)
+                }
+                Err(err) => PreviewBody::Text(err.to_string()),
+            };
+            if live.load(Ordering::Relaxed) == generation {
+                tx.emit(Msg::Preview { generation, body });
+            }
+        });
+    }
+
     pub(in crate::ui::app) fn file_under_cursor(&self) -> Option<PathBuf> {
+        if self.inside_archive() {
+            return None;
+        }
         let entry = self.state.cursor_entry(self.state.active)?;
         if entry.is_dir() {
             return None;

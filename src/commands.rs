@@ -768,6 +768,7 @@ pub enum RowAct {
     Unpack,
     Trash,
     CopyPath,
+    CopyName,
     Paste,
     Properties,
     PlayerSend,
@@ -817,6 +818,7 @@ pub fn row_menu(parent: bool, dir: bool, archive: bool, image: bool, music: bool
     }
     rows.push(row_item(RowAct::Trash, "Delete", "Delete", 3));
     rows.push(row_item(RowAct::CopyPath, "Ctrl+Shift+C", "Copy path", 4));
+    rows.push(row_item(RowAct::CopyName, "", "Copy name", 4));
     rows.push(row_item(RowAct::Properties, "Alt+Enter", "Properties", 4));
     rows
 }
@@ -1146,6 +1148,7 @@ mod tests {
                 RowAct::Pack,
                 RowAct::Trash,
                 RowAct::CopyPath,
+                RowAct::CopyName,
                 RowAct::Properties,
             ]
         );
@@ -1154,6 +1157,9 @@ mod tests {
         assert_eq!(rows[4].group, 2);
         assert_eq!(rows[6].group, 3);
         assert_eq!(rows[7].group, 4);
+        let name = rows.iter().find(|row| row.act == RowAct::CopyName).unwrap();
+        assert_eq!(name.label, "Copy name");
+        assert_eq!(name.group, rows.iter().find(|row| row.act == RowAct::CopyPath).unwrap().group);
     }
 
     #[test]

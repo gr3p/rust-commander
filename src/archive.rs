@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::raw::c_int;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::entry::{Entry, DIR, HIDDEN};
 use crate::ops::{Choice, Progress, Report};
 
 
@@ -94,18 +95,20 @@ fn suffix(bytes: &[u8], tail: &[u8]) -> bool {
 }
 
 pub fn is_archive(path: &Path) -> bool {
-    match extension(path) {
-        Some("zip" | "rar" | "tar" | "tgz") => true,
-        _ => false,
-    }
+    matches!(extension(path), Some("zip" | "rar" | "tar" | "tgz" | "gz"))
 }
 
 pub fn is_seven_zip(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("7z"))
 }
 
-pub fn is_testable(path: &Path) -> bool {
+pub fn can_browse(path: &Path) -> bool {
     is_archive(path) || is_seven_zip(path)
+}
+
+// gz is one compressed file. Testing it is not the archive test, and 7z is not asked to do it.
+pub fn is_testable(path: &Path) -> bool {
+    matches!(extension(path), Some("zip" | "rar" | "tar" | "tgz")) || is_seven_zip(path)
 }
 
 pub fn list(path: &Path, password: Option<&str>) -> Result<Listed, Fail> {
@@ -118,16 +121,20 @@ pub fn list_until(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> R
         Some("zip") => list_zip(path, password, cancel),
         Some("rar") => list_rar(path, password, cancel),
         Some("tar" | "tgz") => list_tar(path, cancel),
+        Some("gz") => list_gz(path),
         _ => Err(Fail::Message("Not an archive".into())),
     }
 }
 
 /// Read-only member table for quick view, in the style of `unzip -l`.
 pub fn contents(path: &Path) -> String {
-    let listed = match list(path, None) {
-        Ok(listed) => listed,
-        Err(err) => return format!("{}\n\n{err}\n", volume_label(path)),
-    };
+    match list(path, None) {
+        Ok(listed) => format_listed(path, &listed),
+        Err(err) => format!("{}\n\n{err}\n", volume_label(path)),
+    }
+}
+
+pub fn format_listed(path: &Path, listed: &Listed) -> String {
     let mut out = format!("{}\n\n{:>14}  Name\n{:->14}  ----\n", volume_label(path), "Size", "");
     let (mut files, mut dirs, mut total) = (0u64, 0u64, 0u64);
     for member in &listed.members {
@@ -145,6 +152,96 @@ pub fn contents(path: &Path) -> String {
         out.push_str("\nEncrypted members are hidden (password required)\n");
     }
     out
+}
+
+/// One directory level inside an archive. `prefix` is empty or ends with `/`.
+pub fn browse_entries(members: &[Member], prefix: &str) -> Vec<Entry> {
+    use std::collections::BTreeMap;
+    let mut rows: BTreeMap<String, (bool, u64)> = BTreeMap::new();
+    for member in members {
+        let Some(rest) = member.name.strip_prefix(prefix) else { continue };
+        if rest.is_empty() {
+            continue;
+        }
+        let (name, nested) = match rest.split_once('/') {
+            Some((head, _)) => (head, true),
+            None => (rest, member.dir),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let slot = rows.entry(name.to_string()).or_insert((false, 0));
+        if nested {
+            slot.0 = true;
+            slot.1 = 0;
+        } else if !slot.0 {
+            slot.1 = member.size;
+        }
+    }
+    let mut out = vec![Entry::dotdot()];
+    for (name, (dir, size)) in rows {
+        let mut flags = 0;
+        if dir {
+            flags |= DIR;
+        }
+        if name.starts_with('.') {
+            flags |= HIDDEN;
+        }
+        out.push(Entry { name: name.into(), raw: None, size: if dir { 0 } else { size }, mtime: 0, mode: 0, flags });
+    }
+    out
+}
+
+pub fn member_name(prefix: &str, name: &str) -> String {
+    let mut full = String::with_capacity(prefix.len() + name.len());
+    full.push_str(prefix);
+    full.push_str(name);
+    full
+}
+
+/// Parent prefix. `None` means this prefix is the archive root.
+pub fn prefix_up(prefix: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let trimmed = prefix.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(at) => Some(format!("{}/", &trimmed[..at])),
+        None => Some(String::new()),
+    }
+}
+
+pub fn location(file: &Path, prefix: &str) -> String {
+    let mut out = file.display().to_string();
+    out.push('/');
+    out.push_str(prefix);
+    out
+}
+
+pub fn mark_path(file: &Path, prefix: &str, name: &str) -> PathBuf {
+    file.join(member_name(prefix, name))
+}
+
+pub fn is_readme(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "readme" || name == "read.me" || name.starts_with("readme.")
+}
+
+pub struct Piece {
+    pub bytes: Vec<u8>,
+    pub truncated: bool,
+}
+
+/// The first bytes of one member. Stops at `MEMBER_CAP` so a preview cannot read a whole large file.
+pub fn read_member(path: &Path, name: &str, seven: Option<&Path>, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    match extension(path) {
+        Some("zip") => read_zip(path, name, cancel),
+        Some("rar") => read_rar(path, name, cancel),
+        Some("tar" | "tgz") => read_tar(path, name, cancel),
+        Some("gz") => read_gz(path, name, cancel),
+        _ if is_seven_zip(path) => read_seven(path, name, seven, cancel),
+        _ => Err(Fail::Message("Not an archive".into())),
+    }
 }
 
 pub fn extract(
@@ -173,7 +270,7 @@ fn extension(path: &Path) -> Option<&str> {
         return Some("tgz");
     }
     let ext = path.extension()?.to_str()?;
-    if ext.eq_ignore_ascii_case("zip") {
+    if ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("jar") {
         Some("zip")
     } else if ext.eq_ignore_ascii_case("rar") {
         Some("rar")
@@ -181,9 +278,176 @@ fn extension(path: &Path) -> Option<&str> {
         Some("tar")
     } else if ext.eq_ignore_ascii_case("tgz") {
         Some("tgz")
+    } else if ext.eq_ignore_ascii_case("gz") {
+        Some("gz")
     } else {
         None
     }
+}
+
+fn list_gz(path: &Path) -> Result<Listed, Fail> {
+    let name = gz_inner_name(path).ok_or_else(|| Fail::Message("Not an archive".into()))?;
+    let mut dec = flate2::read::GzDecoder::new(File::open(path)?);
+    let mut probe = [0u8; 1];
+    dec.read(&mut probe)?;
+    Ok(Listed { members: vec![Member { name, size: gz_isize(path), dir: false }], needs_password: false })
+}
+
+fn gz_inner_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if !suffix(name.as_bytes(), b".gz") {
+        return None;
+    }
+    let stem = &name[..name.len() - 3];
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+fn gz_isize(path: &Path) -> u64 {
+    let Ok(mut file) = File::open(path) else { return 0 };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else { return 0 };
+    if len < 8 || file.seek(SeekFrom::End(-4)).is_err() {
+        return 0;
+    }
+    let mut buf = [0u8; 4];
+    file.read_exact(&mut buf).map(|()| u32::from_le_bytes(buf) as u64).unwrap_or(0)
+}
+
+fn read_capped(input: &mut dyn Read, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fail::Cancelled);
+        }
+        let n = input.read(&mut buf).map_err(|err| match err.kind() {
+            io::ErrorKind::InvalidData => Fail::Damaged(err.to_string()),
+            _ => Fail::from(err),
+        })?;
+        if n == 0 {
+            return Ok(Piece { bytes, truncated: false });
+        }
+        let room = MEMBER_CAP.saturating_sub(bytes.len() as u64) as usize;
+        if room == 0 || n > room {
+            bytes.extend_from_slice(&buf[..room.min(n)]);
+            return Ok(Piece { bytes, truncated: true });
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn missing(name: &str) -> Fail {
+    Fail::Message(format!("{name} is not in the archive"))
+}
+
+fn too_big(name: &str) -> Fail {
+    Fail::Message(format!("{name} is larger than 8 MB. Alt+F9 unpacks it."))
+}
+
+fn read_zip(path: &Path, name: &str, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    let mut archive = zip::ZipArchive::new(File::open(path)?)?;
+    for index in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fail::Cancelled);
+        }
+        let file = archive.by_index_raw(index)?;
+        let encrypted = file.encrypted();
+        let found = zip_name(&file).as_deref() == Some(name);
+        let dir = file.is_dir();
+        drop(file);
+        if !found || dir {
+            continue;
+        }
+        if encrypted {
+            return Err(Fail::NeedPassword);
+        }
+        let mut file = archive.by_index(index)?;
+        return read_capped(&mut file, cancel);
+    }
+    Err(missing(name))
+}
+
+fn read_tar(path: &Path, name: &str, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    let mut archive = open_tar(path)?;
+    for entry in archive.entries()? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fail::Cancelled);
+        }
+        let mut entry = entry?;
+        let Some(Seen::File { name: got, .. }) = classify(&entry)? else { continue };
+        if got != name {
+            continue;
+        }
+        return read_capped(&mut entry, cancel);
+    }
+    Err(missing(name))
+}
+
+fn read_gz(path: &Path, name: &str, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    if gz_inner_name(path).as_deref() != Some(name) {
+        return Err(missing(name));
+    }
+    let mut dec = flate2::read::GzDecoder::new(File::open(path)?);
+    read_capped(&mut dec, cancel)
+}
+
+fn read_rar(path: &Path, name: &str, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    let owned = rar_path(path);
+    let mut archive = open_rar(&owned, None).open_for_processing()?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fail::Cancelled);
+        }
+        let Some(at) = archive.read_header()? else { return Err(missing(name)) };
+        let got = at.entry().filename.to_str().and_then(|raw| slash(&raw.replace('\\', "/")));
+        let size = at.entry().unpacked_size;
+        let dir = at.entry().is_directory();
+        if got.as_deref() == Some(name) && !dir {
+            if size > MEMBER_CAP {
+                return Err(too_big(name));
+            }
+            let (bytes, _) = at.read()?;
+            return Ok(Piece { bytes, truncated: false });
+        }
+        archive = at.skip()?;
+    }
+}
+
+fn read_seven(path: &Path, name: &str, bin: Option<&Path>, cancel: &AtomicBool) -> Result<Piece, Fail> {
+    let Some(bin) = bin else {
+        return Err(Fail::Message(crate::pack::SEVEN_ZIP_UNPACK.into()));
+    };
+    let mut child = spawn_7z(
+        bin,
+        &[
+            std::ffi::OsStr::new("x"),
+            std::ffi::OsStr::new("-so"),
+            std::ffi::OsStr::new("-y"),
+            std::ffi::OsStr::new("-bso0"),
+            std::ffi::OsStr::new("-bsp0"),
+            path.as_os_str(),
+            std::ffi::OsStr::new(name),
+        ],
+        None,
+    )?;
+    let mut input = child.stdout.take().ok_or_else(|| Fail::Message("7z produced no output".into()))?;
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf);
+        });
+    }
+    let read = read_capped(&mut input, cancel);
+    let stop = cancel.load(Ordering::Relaxed) || read.as_ref().is_ok_and(|piece| piece.truncated);
+    if stop {
+        let _ = child.kill();
+        let _ = child.wait();
+        return read;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(Fail::Message(format!("7z could not read {name}")));
+    }
+    read
 }
 
 fn list_zip(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> Result<Listed, Fail> {
@@ -2196,7 +2460,55 @@ mod tests {
         assert!(is_archive(Path::new("notes.tar.gz")));
         assert!(is_archive(Path::new("Notes.TAR.GZ")));
         assert!(is_archive(Path::new("notes.tgz")));
-        assert!(!is_archive(Path::new("notes.gz")));
+        assert!(is_archive(Path::new("notes.gz")));
+        assert!(is_archive(Path::new("app.jar")));
+        assert!(can_browse(Path::new("notes.7z")));
+        assert!(!is_testable(Path::new("notes.gz")));
+    }
+
+    #[test]
+    fn browse_shows_one_level_and_reads_a_member() {
+        let members = vec![
+            Member { name: "README.md".into(), size: 5, dir: false },
+            Member { name: "src/main.rs".into(), size: 4, dir: false },
+            Member { name: "src/lib.rs".into(), size: 3, dir: false },
+        ];
+        let root = browse_entries(&members, "");
+        let names: Vec<_> = root.iter().map(|entry| entry.name.as_ref()).collect();
+        assert_eq!(names, ["..", "README.md", "src"]);
+        assert!(root.iter().any(|entry| entry.name.as_ref() == "src" && entry.is_dir()));
+        let src = browse_entries(&members, "src/");
+        assert!(src.iter().any(|entry| entry.name.as_ref() == "main.rs" && !entry.is_dir()));
+        assert_eq!(prefix_up("src/lib/"), Some("src/".into()));
+        assert_eq!(prefix_up("src/"), Some(String::new()));
+        assert_eq!(prefix_up(""), None);
+        assert!(is_readme("README.md"));
+        assert!(!is_readme("read.txt"));
+
+        let dir = tmp("browse-zip");
+        let archive = dir.join("notes.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("README.md", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"hello").unwrap();
+        zip.start_file("src/main.rs", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"fn").unwrap();
+        zip.finish().unwrap();
+        let cancel = AtomicBool::new(false);
+        let listed = list(&archive, None).unwrap();
+        assert_eq!(browse_entries(&listed.members, "").iter().filter(|entry| entry.name.as_ref() != "..").count(), 2);
+        let piece = read_member(&archive, "README.md", None, &cancel).unwrap();
+        assert_eq!(piece.bytes, b"hello");
+        assert!(!piece.truncated);
+
+        let gz = dir.join("README.md.gz");
+        let mut enc = flate2::write::GzEncoder::new(File::create(&gz).unwrap(), flate2::Compression::default());
+        enc.write_all(b"hello").unwrap();
+        enc.finish().unwrap();
+        let listed = list(&gz, None).unwrap();
+        assert_eq!(listed.members[0].name, "README.md");
+        let piece = read_member(&gz, "README.md", None, &cancel).unwrap();
+        assert_eq!(piece.bytes, b"hello");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

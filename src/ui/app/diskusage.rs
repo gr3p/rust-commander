@@ -74,6 +74,10 @@ impl App {
     // First press counts. While counting it cancels, and once the bars are there it switches the mode off.
     pub(in crate::ui::app) fn toggle_usage(&mut self, sender: &ComponentSender<Self>) {
         let pane = self.state.active.index();
+        if self.inside_archive() && !self.usage_scanning(pane) && self.usage_valid(pane).is_none() {
+            self.status = "Inside an archive".into();
+            return;
+        }
         if self.usage_scanning(pane) {
             self.cancel_usage(pane);
             return;

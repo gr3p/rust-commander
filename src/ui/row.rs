@@ -71,9 +71,11 @@ glib::wrapper! {
 }
 
 impl EntryObject {
-    pub fn from_entry(entry: &Entry, dir: &Path, marked: bool, icons: bool, pack: &str) -> Self {
+    pub fn from_entry(entry: &Entry, dir: &Path, marked: bool, icons: bool, pack: &str, up: Option<&str>) -> Self {
         let skip = entry.name.as_ref() == "..";
-        let name = if skip {
+        let name = if let Some(up) = up.filter(|_| skip) {
+            up.to_string()
+        } else if skip {
             "↑ [..]".into()
         } else if entry.is_symlink() {
             format!("{}@", entry.name)
@@ -141,7 +143,7 @@ fn watch_menu(item: &relm4::gtk::ListItem, pane: usize, sender: &relm4::Sender<c
         tx.emit(crate::ui::msg::Msg::RowMenu(pane));
         tx.emit(crate::ui::msg::Msg::FocusPane(pane));
         let name = obj.name();
-        let parent = name == "↑ [..]";
+        let parent = obj.entry_name() == "..";
         let dir = obj.is_dir() && !parent;
         let file = !parent && !obj.is_dir();
         let archive = file && rust_commander::archive::is_testable(Path::new(&name));
@@ -157,7 +159,7 @@ fn watch_menu(item: &relm4::gtk::ListItem, pane: usize, sender: &relm4::Sender<c
     child.add_controller(click);
 }
 
-pub fn file_columns(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) -> [relm4::gtk::ColumnViewColumn; 7] {
+pub fn file_columns(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) -> [relm4::gtk::ColumnViewColumn; 8] {
     [
         glyph_column(pane, sender),
         column("name", "Name", false, -1, 0.0, 0, 8, true, true, pane, sender),
@@ -166,7 +168,13 @@ pub fn file_columns(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) ->
         usage_column(pane, sender),
         column("time", "Date", false, 188, 0.0, 0, 8, true, false, pane, sender),
         column("attr", "Attr", false, 120, 0.0, 0, 8, true, false, pane, sender),
+        archive_column(pane, sender),
     ]
+}
+
+/// Name, Ext, Size, Date and Attr. Info is not one of them, so auto-resize never counts it.
+pub fn is_fitted_title(title: &str) -> bool {
+    matches!(title, "Name" | "Ext" | "Size" | "Date" | "Attr")
 }
 
 fn column(
@@ -229,9 +237,10 @@ fn column(
             _ => obj.name(),
         };
         let label = cell_label(item);
-        if id == "name" && text == "↑ [..]" {
+        let up = id == "name" && obj.entry_name() == "..";
+        if up {
             item.child().and_then(|child| child.downcast::<gtk::Box>().ok()).unwrap().first_child().unwrap().set_visible(true);
-            label.set_label("[..]");
+            label.set_label(if text == "↑ [..]" { "[..]" } else { &text });
         } else {
             if let Some(arrow) = item.child().and_then(|child| child.downcast::<gtk::Box>().ok()).and_then(|row| row.first_child()) {
                 arrow.set_visible(false);
@@ -336,6 +345,34 @@ pub fn paint_usage_row(obj: &EntryObject, view: Option<&rust_commander::usage::V
 
 /// Width of the usage column, for the room it takes from Name.
 pub const USAGE_WIDTH: i32 = 150;
+
+/// Least width of the Info column, until the font is measured.
+pub const ARCHIVE_WIDTH: i32 = 72;
+
+// After the five fitted columns, so it never takes Size's place. Shown inside an archive.
+fn archive_column(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) -> relm4::gtk::ColumnViewColumn {
+    use relm4::gtk;
+    let factory = gtk::SignalListItemFactory::new();
+    let tx = sender.clone();
+    factory.connect_setup(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = gtk::Label::new(Some("Archive"));
+        label.set_xalign(0.0);
+        label.set_margin_end(8);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_overflow(gtk::Overflow::Hidden);
+        label.add_css_class("archive-mark");
+        item.set_child(Some(&label));
+        watch_menu(item, pane, &tx);
+    });
+    let col = gtk::ColumnViewColumn::new(Some("Info"), Some(factory));
+    col.set_id(Some("info"));
+    col.set_expand(false);
+    col.set_resizable(false);
+    col.set_fixed_width(ARCHIVE_WIDTH);
+    col.set_visible(false);
+    col
+}
 
 struct UsageWatch {
     obj: relm4::gtk::glib::WeakRef<EntryObject>,
@@ -723,9 +760,9 @@ pub fn thumb_factory(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) -
         let obj = item.item().unwrap().downcast::<EntryObject>().unwrap();
         let cell = unsafe { item.data::<ThumbCell>("thumb-cell").unwrap().as_ref().clone() };
         let name = obj.name();
-        let up = name == "↑ [..]";
+        let up = obj.entry_name() == "..";
         cell.arrow.set_visible(up);
-        cell.label.set_label(if up { "[..]" } else { &name });
+        cell.label.set_label(if up && name == "↑ [..]" { "[..]" } else { &name });
         paint_icon(&cell.folder, &cell.glyph, &cell.icon, &obj.big_icon(), obj.is_dir());
         apply_marked(&cell.label, obj.marked());
         let label = cell.label.clone();
