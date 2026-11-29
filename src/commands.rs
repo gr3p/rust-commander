@@ -387,7 +387,7 @@ fn hint_parts(act: Act, side: &str) -> (String, String) {
         Act::Unpack => own("Alt+F9", &format!("Unpack to {side} panel")),
         Act::UnpackHere => own("Shift+Alt+F9", "Extract here"),
         Act::Verify => own("Ctrl+Shift+F9", "Verify"),
-        Act::Pack => own("Alt+F5", "Pack"),
+        Act::Pack => own("Alt+P", "Pack"),
         Act::PackHere => own("Ctrl+Shift+F5", "Pack here"),
         Act::View => own("F3", "View"),
         Act::Edit => own("F4", "Edit"),
@@ -676,7 +676,7 @@ const CATALOG: &[Item] = &[
     Item { act: Act::Properties, keys: "Alt+Enter", label: "Properties", group: Group::Files },
     Item { act: Act::Settings, keys: "F12", label: "Settings", group: Group::Files },
     Item { act: Act::Commands, keys: "F1", label: "Commands", group: Group::Files },
-    Item { act: Act::Pack, keys: "Alt+F5", label: "Pack", group: Group::Archive },
+    Item { act: Act::Pack, keys: "Alt+P / Alt+F5", label: "Pack", group: Group::Archive },
     Item { act: Act::PackHere, keys: "Ctrl+Shift+F5", label: "Pack here", group: Group::Archive },
     Item { act: Act::Unpack, keys: "Alt+F9", label: "Unpack to other panel", group: Group::Archive },
     Item { act: Act::UnpackHere, keys: "Shift+Alt+F9", label: "Extract here", group: Group::Archive },
@@ -812,7 +812,7 @@ pub fn row_menu(parent: bool, dir: bool, archive: bool, image: bool, music: bool
     rows.push(row_item(RowAct::Move, "F6", "Move", 1));
     rows.push(paste_row());
     rows.push(row_item(RowAct::Rename, "Shift+F6", "Rename", 2));
-    rows.push(row_item(RowAct::Pack, "Alt+F5", "Pack", 2));
+    rows.push(row_item(RowAct::Pack, "Alt+P", "Pack", 2));
     if archive && !dir {
         rows.push(row_item(RowAct::Unpack, "Alt+F9", "Unpack", 2));
     }

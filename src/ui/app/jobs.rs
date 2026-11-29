@@ -572,7 +572,7 @@ impl App {
         scroll.set_child(Some(&list));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_margin_top(6);
-        let ok = gtk::Button::with_label("Unpack");
+        let ok = gtk::Button::with_mnemonic("_Unpack");
         let entry_ok = entry.clone();
         let tx_ok = tx.clone();
         let names: Vec<String> = members.iter().map(|member| member.name.clone()).collect();
@@ -581,7 +581,7 @@ impl App {
         });
         let ok_entry = ok.clone();
         entry.connect_activate(move |_| ok_entry.emit_clicked());
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
@@ -632,17 +632,21 @@ impl App {
             label.add_css_class("heading");
             label
         };
-        let entry = gtk::Entry::new();
-        entry.set_text(dest);
+        let dest_path = PathBuf::from(dest);
+        let filename = gtk::Entry::new();
+        filename.set_text(dest_path.file_name().map(|name| name.to_string_lossy()).as_deref().unwrap_or("archive.zip"));
+        let location = gtk::Entry::new();
+        location.set_text(dest_path.parent().map(|dir| dir.display().to_string()).as_deref().unwrap_or(""));
         const FORMATS: [Format; 3] = [Format::Zip, Format::SevenZ, Format::Rar];
         let format = gtk::DropDown::from_strings(&["ZIP", "7z", "RAR"]);
-        let start = pack::format_of(Path::new(dest)).and_then(|have| FORMATS.iter().position(|f| *f == have)).unwrap_or(0);
+        let start = pack::format_of(&dest_path).and_then(|have| FORMATS.iter().position(|f| *f == have)).unwrap_or(0);
         format.set_selected(start as u32);
-        let entry_format = entry.clone();
+        let name_format = filename.clone();
         format.connect_selected_notify(move |drop| {
             let Some(&chosen) = FORMATS.get(drop.selected() as usize) else { return };
-            let path = PathBuf::from(entry_format.text().as_str());
-            entry_format.set_text(&path.with_extension(pack::extension(chosen)).display().to_string());
+            let current = PathBuf::from(name_format.text().as_str());
+            let stem = current.file_stem().and_then(|name| name.to_str()).filter(|name| !name.is_empty()).unwrap_or("archive");
+            name_format.set_text(&format!("{stem}.{}", pack::extension(chosen)));
         });
         let level_names: Vec<&str> = pack::LEVELS.iter().map(|(name, _)| *name).collect();
         let level = gtk::DropDown::from_strings(&level_names);
@@ -653,14 +657,21 @@ impl App {
         options.append(&gtk::Label::new(Some("Compression")));
         options.append(&level);
         let volume = gtk::Entry::new();
-        volume.set_placeholder_text(Some("Volume MB, empty = one file"));
-        volume.set_sensitive(start != 0);
+        if start == 0 {
+            volume.set_text(ZIP_SPLIT);
+            volume.set_sensitive(false);
+        } else {
+            volume.set_placeholder_text(Some("Volume MB, empty = one file"));
+        }
         let volume_format = volume.clone();
         format.connect_selected_notify(move |drop| {
             let zip = drop.selected() == 0;
             volume_format.set_sensitive(!zip);
             if zip {
+                volume_format.set_text(ZIP_SPLIT);
+            } else if volume_format.text().as_str() == ZIP_SPLIT {
                 volume_format.set_text("");
+                volume_format.set_placeholder_text(Some("Volume MB, empty = one file"));
             }
         });
         let password = gtk::PasswordEntry::new();
@@ -691,14 +702,15 @@ impl App {
         error.set_visible(false);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_margin_top(6);
-        let ok = gtk::Button::with_label("Pack");
-        let (entry_ok, level_ok, password_ok, repeat_ok, volume_ok, error_ok, tx_ok) =
-            (entry.clone(), level.clone(), password.clone(), repeat.clone(), volume.clone(), error.clone(), tx.clone());
+        let ok = gtk::Button::with_mnemonic("_Pack");
+        let (name_ok, place_ok, level_ok, password_ok, repeat_ok, volume_ok, error_ok, tx_ok) =
+            (filename.clone(), location.clone(), level.clone(), password.clone(), repeat.clone(), volume.clone(), error.clone(), tx.clone());
         crate::ui::shell::on_click(&ok, move || {
-            let dest = entry_ok.text().trim().to_string();
+            let name = name_ok.text().trim().to_string();
+            let place = place_ok.text().trim().to_string();
             let secret = password_ok.text().to_string();
             let volume_text = volume_ok.text().trim().to_string();
-            let volume = if volume_text.is_empty() {
+            let volume = if volume_text.is_empty() || volume_text == ZIP_SPLIT {
                 None
             } else {
                 match volume_text.parse::<u64>() {
@@ -710,7 +722,12 @@ impl App {
                     }
                 }
             };
-            let problem = if pack::format_of(Path::new(&dest)).is_none() {
+            let dest = Path::new(&place).join(&name).display().to_string();
+            let problem = if name.is_empty() || place.is_empty() {
+                Some("Choose a file name and a target location")
+            } else if name.contains('/') || name.contains('\\') {
+                Some("The file name cannot contain a slash")
+            } else if pack::format_of(Path::new(&dest)).is_none() {
                 Some("Use a .zip, .7z or .rar name")
             } else if volume.is_some() && pack::format_of(Path::new(&dest)) == Some(Format::Zip) {
                 Some("Zip is one file. Volume size needs 7z or rar.")
@@ -727,21 +744,26 @@ impl App {
             let level = pack::LEVELS.get(level_ok.selected() as usize).map(|(_, n)| *n).unwrap_or(5);
             tx_ok.emit(Msg::PackPick(dest, Options { level, password: (!secret.is_empty()).then_some(secret), volume }));
         });
-        let ok_entry = ok.clone();
-        entry.connect_activate(move |_| ok_entry.emit_clicked());
+        let ok_name = ok.clone();
+        filename.connect_activate(move |_| ok_name.emit_clicked());
+        let ok_place = ok.clone();
+        location.connect_activate(move |_| ok_place.emit_clicked());
         let ok_password = ok.clone();
         password.connect_activate(move |_| ok_password.emit_clicked());
         let ok_repeat = ok.clone();
         repeat.connect_activate(move |_| ok_repeat.emit_clicked());
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&ok);
         row.append(&cancel);
+        column.append(&heading("File name"));
+        column.append(&filename);
         column.append(&heading("Target location"));
-        column.append(&entry);
+        column.append(&location);
         column.append(&options);
+        column.append(&heading("Split"));
         column.append(&volume);
         column.append(&heading("Encryption"));
         column.append(&password);
@@ -754,19 +776,23 @@ impl App {
         win.set_child(Some(&column));
         win.set_default_widget(Some(&ok));
         win.present();
-        ok.grab_focus();
+        focus_filename(&filename);
         self.dialog = Some(win);
     }
 
     pub(in crate::ui::app) fn pack_suggestion(&self, here: bool) -> String {
-        let sources = self.state.selected_paths(self.state.active);
+        self.archive_dest(&self.state.selected_paths(self.state.active), here)
+    }
+
+    pub(in crate::ui::app) fn archive_dest(&self, sources: &[PathBuf], here: bool) -> String {
         let stem = if sources.len() == 1 {
             stem_of(&sources[0]).unwrap_or("archive")
         } else {
             self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("archive")
         };
+        let ext = rust_commander::pack::extension(rust_commander::pack::format_from_name(&self.cfg.pack_format));
         let pane = if here { self.state.active } else { self.state.active.other() };
-        self.state.tab(pane).path.join(format!("{stem}.zip")).display().to_string()
+        self.state.tab(pane).path.join(format!("{stem}.{ext}")).display().to_string()
     }
 
     pub(in crate::ui::app) fn confirm_pack(&mut self, dest: PathBuf, opts: rust_commander::pack::Options, sender: &ComponentSender<Self>) {
@@ -1068,7 +1094,7 @@ impl App {
         column.set_margin_all(12);
         let label = gtk::Label::new(None);
         apply_test_label(&label, result);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         let win_ok = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
@@ -1112,7 +1138,7 @@ impl App {
         label.set_wrap(true);
         label.set_xalign(0.0);
         label.set_selectable(true);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         let win_ok = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
@@ -1187,7 +1213,7 @@ impl App {
             entry.set_visibility(false);
         }
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         let ok_entry = ok.clone();
         entry.connect_activate(move |_| ok_entry.emit_clicked());
         let entry_ok = entry.clone();
@@ -1212,7 +1238,7 @@ impl App {
             win.add_controller(keys);
             row.append(&queue);
         }
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
@@ -1232,10 +1258,10 @@ impl App {
         win.set_modal(true);
         win.set_transient_for(Some(&self.shell.window));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         let tx_ok = tx.clone();
         crate::ui::shell::on_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
@@ -1263,10 +1289,10 @@ impl App {
         win.set_transient_for(Some(&self.shell.window));
         win.set_default_width(480);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ok = gtk::Button::with_label("Delete");
+        let ok = gtk::Button::with_mnemonic("_Delete");
         let tx_ok = tx.clone();
         crate::ui::shell::on_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
@@ -1329,7 +1355,7 @@ impl App {
         let bar = gtk::ProgressBar::new();
         bar.add_css_class("job");
         bar.set_show_text(false);
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let flag = self
             .job
             .as_ref()
@@ -1448,7 +1474,7 @@ fn apply_test_label(label: &gtk::Label, result: &Result<Report, String>) {
 
 fn place_ok(win: &gtk::Window) {
     let Some(cancel) = window_button(win) else { return };
-    let ok = gtk::Button::with_label("OK");
+    let ok = gtk::Button::with_mnemonic("_OK");
     if let Some(row) = cancel.parent().and_then(|parent| parent.downcast::<gtk::Box>().ok()) {
         cancel.set_visible(false);
         row.append(&ok);
@@ -1457,10 +1483,24 @@ fn place_ok(win: &gtk::Window) {
         focus_ok(win, &ok);
         return;
     }
-    cancel.set_label("OK");
+    cancel.set_label("_OK");
+    cancel.set_use_underline(true);
     let win_ok = win.clone();
     cancel.connect_clicked(move |_| win_ok.close());
     focus_ok(win, &cancel);
+}
+
+const ZIP_SPLIT: &str = "Not supported";
+
+fn focus_filename(entry: &gtk::Entry) {
+    entry.grab_focus();
+    let entry = entry.clone();
+    gtk::glib::idle_add_local_once(move || {
+        entry.grab_focus();
+        let text = entry.text();
+        let end = text.rfind('.').map(|i| i as i32).unwrap_or(text.len() as i32);
+        entry.select_region(0, end);
+    });
 }
 
 fn focus_ok(win: &gtk::Window, button: &gtk::Button) {
@@ -1557,13 +1597,13 @@ pub(in crate::ui::app) fn conflict_window(
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let answered = std::rc::Rc::new(std::cell::Cell::new(false));
     for (caption, choice) in [
-        ("Overwrite", Choice::Overwrite),
-        ("All", Choice::OverwriteAll),
-        ("Skip", Choice::Skip),
-        ("Skip all", Choice::SkipAll),
-        ("Cancel", Choice::Cancel),
+        ("_Overwrite", Choice::Overwrite),
+        ("_All", Choice::OverwriteAll),
+        ("_Skip", Choice::Skip),
+        ("Skip a_ll", Choice::SkipAll),
+        ("_Cancel", Choice::Cancel),
     ] {
-        let button = gtk::Button::with_label(caption);
+        let button = gtk::Button::with_mnemonic(caption);
         let answer = answer.clone();
         let answered = answered.clone();
         crate::ui::shell::on_click(&button, move || {

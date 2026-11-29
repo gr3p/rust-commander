@@ -154,6 +154,7 @@ pub enum Msg {
     PackPick(String, rust_commander::pack::Options),
     SetSevenZip(String),
     SetRar(String),
+    SetPackFormat(String),
     SetEditor(String),
     EditorPickCancelled,
     PickEditor,

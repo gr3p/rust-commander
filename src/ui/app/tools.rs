@@ -69,7 +69,7 @@ impl App {
             let refresh = std::rc::Rc::clone(&refresh);
             button.connect_toggled(move |_| refresh());
         }
-        let ok = gtk::Button::with_label("Create");
+        let ok = gtk::Button::with_mnemonic("C_reate");
         let tx = sender.input_sender().clone();
         let (symbolic_ok, name_ok, place_ok, error_ok) = (symbolic.clone(), name_entry.clone(), place_entry.clone(), error.clone());
         let target_ok = target_text.clone();
@@ -84,7 +84,7 @@ impl App {
             let link = PathBuf::from(&place).join(&name).display().to_string();
             tx.emit(Msg::MakeLink { symbolic: symbolic_ok.is_active(), target: target_ok.clone(), link });
         });
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx = sender.input_sender().clone();
         crate::ui::shell::on_escape(&win, {
             let tx = tx.clone();
@@ -153,11 +153,11 @@ impl App {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         column.set_margin_all(12);
         column.append(&kinds);
-        let ok = gtk::Button::with_label("Create");
+        let ok = gtk::Button::with_mnemonic("C_reate");
         let tx = sender.input_sender().clone();
         let kinds_ok = kinds.clone();
         crate::ui::shell::on_click(&ok, move || tx.emit(Msg::SumKind(kinds_ok.selected() as u8)));
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx = sender.input_sender().clone();
         crate::ui::shell::on_escape(&win, {
             let tx = tx.clone();
@@ -246,13 +246,13 @@ impl App {
         column.set_margin_all(12);
         column.append(&mode);
         column.append(&codec);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         let tx = sender.input_sender().clone();
         let (mode_ok, codec_ok) = (mode.clone(), codec.clone());
         crate::ui::shell::on_click(&ok, move || {
             tx.emit(Msg::EncodePick { decode: mode_ok.selected() == 1, codec: codec_ok.selected() as u8 });
         });
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx = sender.input_sender().clone();
         crate::ui::shell::on_escape(&win, {
             let tx = tx.clone();

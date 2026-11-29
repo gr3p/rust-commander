@@ -755,6 +755,7 @@ impl App {
             }
             Msg::SetSevenZip(path) => self.set_tool(true, path),
             Msg::SetRar(path) => self.set_tool(false, path),
+            Msg::SetPackFormat(name) => self.set_pack_format(name),
             Msg::SetEditor(id) => self.set_editor(id),
             Msg::EditorPickCancelled => self.paint_editor(),
             Msg::PickEditor => self.pick_editor(sender),
@@ -1066,6 +1067,7 @@ impl App {
                 Key::F1 => self.show_places(PaneId::Left, sender),
                 Key::F2 => self.show_places(PaneId::Right, sender),
                 Key::F3 => self.open_external(true),
+                Key::p | Key::P if !shift => self.start_pack(false, sender),
                 Key::F5 => self.start_pack(false, sender),
                 Key::F9 if shift => self.begin_unpack(false, sender),
                 Key::F9 => self.begin_unpack(true, sender),
@@ -2313,6 +2315,11 @@ impl App {
         self.on_key(Key::F5, ModifierType::ALT_MASK, sender);
         if self.dialog.is_none() {
             errors.push("Alt+F5 pack dialog".into());
+        }
+        self.close_dialog();
+        self.on_key(Key::p, ModifierType::ALT_MASK, sender);
+        if self.dialog.is_none() {
+            errors.push("Alt+P pack dialog".into());
         }
         self.close_dialog();
         self.on_key(

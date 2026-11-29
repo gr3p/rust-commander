@@ -325,7 +325,7 @@ impl App {
         let bar = gtk::ProgressBar::new();
         bar.add_css_class("job");
         bar.set_show_text(false);
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         cancel.set_halign(gtk::Align::End);
         let tx = self.tx.clone();
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::UsageCancel(serial)));

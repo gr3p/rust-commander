@@ -296,7 +296,7 @@ impl App {
             }
             RowAct::Move => self.move_one(sender),
             RowAct::Rename => self.on_fkey(6, true, sender),
-            RowAct::Pack => self.pack_one(sender),
+            RowAct::Pack => self.pack_one(row_only, sender),
             RowAct::Unpack => self.begin_unpack(true, sender),
             RowAct::Trash => self.trash_one(sender),
             RowAct::CopyPath => self.copy_cursor_path(),
@@ -365,7 +365,7 @@ impl App {
         self.ask_text(&title, &dest, sender.input_sender().clone());
     }
 
-    fn pack_one(&mut self, sender: &ComponentSender<Self>) {
+    fn pack_one(&mut self, row_only: bool, sender: &ComponentSender<Self>) {
         if self.hold_archive() {
             return;
         }
@@ -377,9 +377,10 @@ impl App {
             self.status = "Busy".into();
             return;
         }
-        let stem = super::jobs::stem_of(&path).unwrap_or("archive");
-        let dest = self.state.tab(self.state.active.other()).path.join(format!("{stem}.zip"));
-        self.ask_pack(std::slice::from_ref(&path), &dest.display().to_string(), sender.input_sender().clone());
+        let marked = self.state.selected_paths(self.state.active);
+        let sources = if row_only || marked.len() < 2 { vec![path] } else { marked };
+        let dest = self.archive_dest(&sources, false);
+        self.ask_pack(&sources, &dest, sender.input_sender().clone());
     }
 
     fn trash_one(&mut self, sender: &ComponentSender<Self>) {

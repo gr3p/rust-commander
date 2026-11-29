@@ -33,7 +33,7 @@ impl App {
         let summary = gtk::Label::new(Some(&places::summary(&info)));
         summary.set_xalign(0.0);
         let grid = rows(&info);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         ok.add_css_class("fkey");
         ok.add_css_class("dialog-button");
         ok.set_halign(gtk::Align::End);

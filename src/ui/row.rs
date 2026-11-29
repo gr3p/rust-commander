@@ -172,8 +172,9 @@ pub fn file_columns(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) ->
     ]
 }
 
-/// Name, Ext, Size, Date and Attr. Info is not one of them, so auto-resize never counts it.
+/// Name, Ext, Size, Date and Attr. The sort arrow is "Name ↑". Info is not one of them.
 pub fn is_fitted_title(title: &str) -> bool {
+    let title = title.split_whitespace().next().unwrap_or(title);
     matches!(title, "Name" | "Ext" | "Size" | "Date" | "Attr")
 }
 

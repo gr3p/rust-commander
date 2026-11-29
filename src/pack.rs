@@ -49,6 +49,14 @@ pub fn format_of(path: &Path) -> Option<Format> {
     }
 }
 
+pub fn format_from_name(name: &str) -> Format {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "7z" | "7-zip" | "sevenz" => Format::SevenZ,
+        "rar" => Format::Rar,
+        _ => Format::Zip,
+    }
+}
+
 pub fn extension(format: Format) -> &'static str {
     match format {
         Format::Zip => "zip",
@@ -731,5 +739,13 @@ mod tests {
             assert!(text.contains("a?b.txt") && !text.contains("axb.txt"), "{text}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_name_picks_zip_7z_or_rar() {
+        assert_eq!(format_from_name("zip"), Format::Zip);
+        assert_eq!(format_from_name(" 7z "), Format::SevenZ);
+        assert_eq!(format_from_name("rar"), Format::Rar);
+        assert_eq!(format_from_name("nope"), Format::Zip);
     }
 }

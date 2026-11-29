@@ -206,8 +206,8 @@ pub fn add_dialog(parent: &gtk::Window, title: &str, path: &str, sender: &relm4:
     let hint = shortcut_hint();
     let save_target = gtk::CheckButton::with_label("Also save target dir");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let ok = gtk::Button::with_label("OK");
-    let cancel = gtk::Button::with_label("Cancel");
+    let ok = gtk::Button::with_mnemonic("_OK");
+    let cancel = gtk::Button::with_mnemonic("_Cancel");
     let tx_ok = sender.clone();
     let entry_ok = entry.clone();
     let path_ok = path_entry.clone();
@@ -283,8 +283,8 @@ pub fn configure(parent: &gtk::Window, marks: Vec<Bookmark>, sender: &relm4::Sen
         tools.append(&button);
     }
     let save_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let ok = gtk::Button::with_label("OK");
-    let cancel = gtk::Button::with_label("Cancel");
+    let ok = gtk::Button::with_mnemonic("_OK");
+    let cancel = gtk::Button::with_mnemonic("_Cancel");
     let state_ok = state.clone();
     super::shell::on_click(&ok, move || {
         write_back(&state_ok);

@@ -221,7 +221,7 @@ fn queue_window(parent: &gtk::Window, tx: relm4::Sender<Msg>) -> QueueUi {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let pause_button = gtk::Button::with_label("Pause");
     let remove = gtk::Button::with_label("Remove");
-    let cancel = gtk::Button::with_label("Cancel current");
+    let cancel = gtk::Button::with_mnemonic("_Cancel current");
     let tx_pause = tx.clone();
     crate::ui::shell::on_click(&pause_button, move || tx_pause.emit(Msg::QueuePause));
     let tx_remove = tx.clone();

@@ -43,6 +43,9 @@ pub struct Config {
     pub background_alpha: u8,
     #[serde(default = "default_true")]
     pub background_stretch: bool,
+    /// zip, 7z or rar. The pack dialog starts on this format.
+    #[serde(default = "default_pack_format")]
+    pub pack_format: String,
     #[serde(default)]
     pub seven_zip: String,
     #[serde(default)]
@@ -120,6 +123,10 @@ fn default_sort() -> String {
     "name".into()
 }
 
+fn default_pack_format() -> String {
+    "zip".into()
+}
+
 fn default_opaque() -> u8 {
     100
 }
@@ -163,6 +170,7 @@ impl Default for Config {
             background_color: String::new(),
             background_alpha: default_opaque(),
             background_stretch: true,
+            pack_format: default_pack_format(),
             seven_zip: String::new(),
             rar: String::new(),
             mode_buttons: true,
@@ -322,6 +330,15 @@ pub fn save_to(path: &Path, cfg: &Config) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_format_defaults_to_zip() {
+        assert_eq!(Config::default().pack_format, "zip");
+        let old: Config = toml::from_str("").unwrap();
+        assert_eq!(old.pack_format, "zip");
+        let set: Config = toml::from_str("pack_format = \"7z\"").unwrap();
+        assert_eq!(set.pack_format, "7z");
+    }
 
     #[test]
     fn blink_speed_defaults_to_today() {

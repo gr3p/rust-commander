@@ -87,8 +87,11 @@ impl App {
             for i in 0..cols.n_items() {
                 let Some(col) = cols.item(i).and_then(|obj| obj.downcast::<gtk::ColumnViewColumn>().ok()) else { continue };
                 let tx = sender.input_sender().clone();
-                col.connect_fixed_width_notify(move |_| {
+                col.connect_fixed_width_notify(move |col| {
                     if SIZING.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if !col.title().is_some_and(|title| crate::ui::row::is_fitted_title(title.as_str())) {
                         return;
                     }
                     tx.emit(Msg::ColumnSized(pane));
@@ -268,7 +271,33 @@ impl App {
             .collect()
     }
 
+    fn fixed_data_widths(&self, pane: usize) -> Vec<i32> {
+        let cols = self.shell.panes[pane].list.columns();
+        let mut out = Vec::new();
+        for i in 0..cols.n_items() {
+            if let Some(col) = cols.item(i).and_then(|obj| obj.downcast::<gtk::ColumnViewColumn>().ok()) {
+                if is_data_column(&col) {
+                    out.push(col.fixed_width());
+                }
+            }
+        }
+        out
+    }
+
     pub(in crate::ui::app) fn on_column_sized(&mut self, pane: usize) {
+        if self.cfg.auto_columns {
+            let Some(plan) = self.wanted_widths[pane] else { return };
+            let fit = plan.fit(self.pane_width(pane));
+            let now = self.fixed_data_widths(pane);
+            // GTK writes the current width when a resize starts. That click was turning auto size off.
+            let untouched = now.len() == 5 && now.iter().zip(fit).skip(1).all(|(have, want)| want == 0 || *have == want);
+            if untouched {
+                if now[0] != fit[0] {
+                    self.apply_widths(pane, fit);
+                }
+                return;
+            }
+        }
         let widths = self.pane_widths(pane);
         if widths == self.cfg.column_widths {
             return;
@@ -527,6 +556,7 @@ impl App {
         look.append(&stretch_row);
         look.append(&strength_row);
         look.append(&cursor_alpha_row);
+        column.append(&pack_format_row(&self.cfg.pack_format, tx.clone()));
         column.append(&tool_row("7-Zip", rust_commander::pack::SEVEN_ZIP_HINT, &self.cfg.seven_zip, "/usr/bin/7z", tx.clone(), true));
         column.append(&tool_row("RAR", rust_commander::pack::RAR_HINT, &self.cfg.rar, "/usr/bin/rar", tx.clone(), false));
         column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -602,6 +632,19 @@ impl App {
             icon_pack_guard,
             music: music_ui,
         });
+    }
+
+    pub(in crate::ui::app) fn set_pack_format(&mut self, name: String) {
+        let name = match rust_commander::pack::format_from_name(&name) {
+            rust_commander::pack::Format::SevenZ => "7z",
+            rust_commander::pack::Format::Rar => "rar",
+            rust_commander::pack::Format::Zip => "zip",
+        };
+        if self.cfg.pack_format == name {
+            return;
+        }
+        self.cfg.pack_format = name.into();
+        let _ = config::save(&self.cfg);
     }
 
     pub(in crate::ui::app) fn set_editor(&mut self, id: String) {
@@ -1386,6 +1429,29 @@ fn command_button(
         button.add_css_class("command-idle");
     }
     button
+}
+
+pub(in crate::ui::app) fn pack_format_row(current: &str, tx: relm4::Sender<Msg>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.add_css_class("settings-row");
+    let name = gtk::Label::new(Some("Preferred archive"));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_tooltip_text(Some("The pack dialog starts on this format."));
+    let drop = gtk::DropDown::from_strings(&["ZIP", "7z", "RAR"]);
+    let selected = match rust_commander::pack::format_from_name(current) {
+        rust_commander::pack::Format::Zip => 0,
+        rust_commander::pack::Format::SevenZ => 1,
+        rust_commander::pack::Format::Rar => 2,
+    };
+    drop.set_selected(selected);
+    drop.connect_selected_notify(move |drop| {
+        let name = ["zip", "7z", "rar"].get(drop.selected() as usize).copied().unwrap_or("zip");
+        tx.emit(Msg::SetPackFormat(name.into()));
+    });
+    row.append(&name);
+    row.append(&drop);
+    row
 }
 
 pub(in crate::ui::app) fn tool_row(title: &str, hint: &str, value: &str, placeholder: &str, tx: relm4::Sender<Msg>, seven: bool) -> gtk::Box {

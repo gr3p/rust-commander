@@ -126,7 +126,7 @@ impl App {
         crate::ui::shell::on_click(&start, move || tx.emit(Msg::SearchStart));
         let tx = sender.input_sender().clone();
         query.connect_activate(move |_| tx.emit(Msg::SearchStart));
-        let cancel = gtk::Button::with_label("Cancel search");
+        let cancel = gtk::Button::with_mnemonic("_Cancel search");
         cancel.set_sensitive(false);
         let tx = sender.input_sender().clone();
         crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::SearchCancel));

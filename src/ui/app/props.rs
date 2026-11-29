@@ -63,10 +63,10 @@ impl App {
         error.set_visible(false);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
-        let ok = gtk::Button::with_label("OK");
+        let ok = gtk::Button::with_mnemonic("_OK");
         ok.add_css_class("fkey");
         ok.add_css_class("dialog-button");
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
         cancel.add_css_class("fkey");
         cancel.add_css_class("dialog-button");
         buttons.append(&ok);
