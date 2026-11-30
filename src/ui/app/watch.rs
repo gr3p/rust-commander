@@ -103,7 +103,12 @@ impl App {
         watch._monitor = monitor;
     }
 
-    pub(in crate::ui::app) fn remember_dir(&mut self, pane: usize, stamp: SystemTime) {
+    pub(in crate::ui::app) fn remember_dir(&mut self, pane: usize, tab: usize, stamp: SystemTime) {
+        if tab != self.state.pane(PaneId::from_index(pane)).active {
+            return;
+        }
+        // A new folder's watch is made now, so its listing is the baseline and a change right after it counts.
+        self.arm_watches();
         let Some(watch) = self.watches[pane].as_mut() else {
             return;
         };
@@ -118,7 +123,7 @@ impl App {
     }
 
     pub(in crate::ui::app) fn poll_dirs(&mut self, sender: &ComponentSender<Self>) {
-        if self.archive_wait || self.dir_busy || self.dir_poll.elapsed() < DIR_POLL {
+        if self.archive_wait || self.dir_poll.elapsed() < DIR_POLL {
             return;
         }
         self.dir_poll = Instant::now();
@@ -127,6 +132,10 @@ impl App {
             let Some(watch) = &self.watches[pane] else {
                 continue;
             };
+            // A stat that hangs on a dead server holds back only its own pane.
+            if self.dir_busy[pane] {
+                continue;
+            }
             let id = PaneId::from_index(pane);
             if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != watch.path {
                 continue;
@@ -137,23 +146,16 @@ impl App {
             }
             jobs.push((pane, watch.path.clone(), watch.seen));
         }
-        if jobs.is_empty() {
-            return;
+        for (pane, path, seen) in jobs {
+            self.dir_busy[pane] = true;
+            let tx = sender.input_sender().clone();
+            std::thread::spawn(move || {
+                let mtime = std::fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok();
+                tx.emit(Msg::DirStamp(vec![(pane, path, seen, mtime)]));
+            });
         }
-        self.dir_busy = true;
-        let tx = sender.input_sender().clone();
-        std::thread::spawn(move || {
-            let stamps = jobs
-                .into_iter()
-                .map(|(pane, path, seen)| {
-                    let mtime = std::fs::metadata(&path)
-                        .and_then(|meta| meta.modified())
-                        .ok();
-                    (pane, path, seen, mtime)
-                })
-                .collect();
-            tx.emit(Msg::DirStamp(stamps));
-        });
     }
 
     pub(in crate::ui::app) fn apply_dir_stamps(
@@ -161,8 +163,8 @@ impl App {
         stamps: Vec<(usize, PathBuf, Option<SystemTime>, Option<SystemTime>)>,
         sender: &ComponentSender<Self>,
     ) {
-        self.dir_busy = false;
         for (pane, path, seen, mtime) in stamps {
+            self.dir_busy[pane] = false;
             let id = PaneId::from_index(pane);
             if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != path {
                 continue;
@@ -199,6 +201,11 @@ impl App {
         }
         let id = PaneId::from_index(pane);
         if self.state.tab(id).feed || self.state.tab(id).packed.is_some() || self.state.tab(id).path != path {
+            return;
+        }
+        // A folder being opened is still on screen. Reloading would restart that load, and a slow one never ends.
+        let token = self.state.tab(id).token;
+        if self.loads.iter().any(|(live, _)| *live == token) {
             return;
         }
         let (path, token) = self.state.refresh(id);

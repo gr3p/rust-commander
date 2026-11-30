@@ -263,7 +263,7 @@ pub struct App {
     loads: Vec<(u64, Arc<AtomicBool>)>,
     watches: [Option<watch::DirWatch>; 2],
     dir_poll: Instant,
-    dir_busy: bool,
+    dir_busy: [bool; 2],
     search: Option<search::SearchUi>,
     search_gen: u64,
     usage_modes: [Option<diskusage::UsageMode>; 2],
@@ -445,7 +445,7 @@ impl SimpleComponent for App {
             loads: Vec::new(),
             watches: [None, None],
             dir_poll: Instant::now(),
-            dir_busy: false,
+            dir_busy: [false; 2],
             search: None,
             search_gen: 0,
             usage_modes: [None, None],
@@ -1334,7 +1334,7 @@ impl App {
                 if self.state.apply_listing(id, tab, token, entries) {
                     self.usage_after_listing(pane);
                     if let Some(stamp) = stamp {
-                        self.remember_dir(pane, stamp);
+                        self.remember_dir(pane, tab, stamp);
                     }
                     self.drop_filter_box(id);
                     self.touch(id);
