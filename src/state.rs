@@ -313,13 +313,13 @@ impl AppState {
         let pane = self.pane_mut(id);
         let sort = pane.sort;
         let ascending = pane.ascending;
-        let filter = pane.filter.clone();
         let tab = pane.tab_mut();
         let entries = {
             let Some(packed) = tab.packed.as_ref() else { return false };
             crate::archive::browse_entries(&packed.members, &prefix)
         };
-        let visible = listing::visible_indices(&entries, sort, ascending, show_hidden, &filter);
+        // Another folder starts unfiltered, as outside the archive.
+        let visible = listing::visible_indices(&entries, sort, ascending, show_hidden, "");
         let cursor = aim
             .as_deref()
             .and_then(|name| visible.iter().position(|&slot| entries[slot].name.as_ref() == name))
@@ -329,6 +329,7 @@ impl AppState {
         tab.entries = entries;
         tab.cursor = cursor;
         tab.marked.clear();
+        self.pane_mut(id).filter.clear();
         true
     }
 
@@ -337,6 +338,9 @@ impl AppState {
         let tab = self.tab_mut(id);
         let Some(packed) = tab.packed.take() else { return false };
         tab.marked.clear();
+        // The archive rows would read as files in the folder until its listing arrives.
+        tab.entries.clear();
+        tab.cursor = 0;
         if let Some(name) = packed.file.file_name() {
             tab.aim = Some(name.to_string_lossy().into_owned());
         }
@@ -814,5 +818,12 @@ mod tests {
         assert_eq!(state.climb_archive(PaneId::Left), Some(true));
         assert_eq!(state.climb_archive(PaneId::Left), Some(false));
         assert_eq!(state.location(PaneId::Left), "/left/notes.zip/");
+        // A filter is for the folder it was typed in, and leaving drops the archive rows at once.
+        state.pane_mut(PaneId::Left).filter = "src".into();
+        assert!(state.open_archive_dir(PaneId::Left, "src"));
+        assert!(state.pane(PaneId::Left).filter.is_empty());
+        assert!(state.close_archive(PaneId::Left));
+        assert!(state.tab(PaneId::Left).entries.is_empty());
+        assert!(state.selected_paths(PaneId::Left).is_empty());
     }
 }

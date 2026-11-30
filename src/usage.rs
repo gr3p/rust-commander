@@ -582,6 +582,10 @@ pub fn medium_of(root: &Path) -> Medium {
         .and_then(|text| crate::places::mount_entry(&text, root))
         .map(|(_, _, fstype, _)| fstype)
         .unwrap_or_default();
+    // A stat on a hung server blocks the window, and a network disk does not need it.
+    if is_network_fs(&fstype) {
+        return Medium::Network;
+    }
     let rotational = fs::metadata(root).ok().and_then(|md| rotational(md.dev()));
     medium_from(&fstype, rotational)
 }

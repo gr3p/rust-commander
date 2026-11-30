@@ -57,6 +57,13 @@ pub(in crate::ui::app) struct UsageScan {
 impl App {
     /// The mode of a pane, while the folder and tab it was counted for are still on screen.
     pub(in crate::ui::app) fn usage_valid(&self, pane: usize) -> Option<&UsageMode> {
+        let tab = self.state.tab(PaneId::from_index(pane));
+        // Search hits and archive rows keep the folder's path, but the counted sizes are not theirs.
+        self.usage_owned(pane).filter(|_| !tab.feed && tab.packed.is_none())
+    }
+
+    // The tab and folder still match, even if hits or an archive cover them for now.
+    fn usage_owned(&self, pane: usize) -> Option<&UsageMode> {
         let id = PaneId::from_index(pane);
         self.usage_modes[pane]
             .as_ref()
@@ -148,6 +155,12 @@ impl App {
     fn start_usage_now(&mut self, pane: usize, medium: Medium) {
         self.stop_scan(pane);
         let id = PaneId::from_index(pane);
+        // A count in another tab takes over the mode. That tab's folders lose their counted sizes, following stays.
+        if self.usage_modes[pane].as_ref().is_some_and(|held| held.tab != self.state.pane(id).active) {
+            let follow = self.usage_follow[pane];
+            self.usage_off(pane);
+            self.usage_follow[pane] = follow;
+        }
         let root = self.state.tab(id).path.clone();
         let mode = Mode { apparent: self.cfg.usage_apparent, same_device: true };
         // Until the count says anything, show what the cache kept from an earlier one.
@@ -246,7 +259,7 @@ impl App {
         };
         let id = PaneId::from_index(pane);
         if let Some(tab) = self.state.pane_mut(id).tabs.get_mut(held.tab) {
-            if tab.path == held.view.path {
+            if tab.path == held.view.path && !tab.feed && tab.packed.is_none() {
                 for entry in tab.entries.iter_mut().filter(|entry| entry.is_dir()) {
                     entry.size = 0;
                 }
@@ -397,7 +410,7 @@ impl App {
         if !report.failed {
             self.usage_cache.store(&report, scan.mode, scan.medium == Medium::Network, Instant::now());
         }
-        if self.usage_valid(pane).is_none() {
+        if self.usage_owned(pane).is_none() {
             self.usage_off(pane);
             return;
         }
@@ -434,7 +447,7 @@ impl App {
         let Some(held) = self.usage_modes[pane].as_ref() else { return };
         let active = self.state.pane(id).active;
         let Some(tab) = self.state.pane_mut(id).tabs.get_mut(held.tab) else { return };
-        if held.tab != active || tab.path != held.view.path {
+        if held.tab != active || tab.path != held.view.path || tab.feed || tab.packed.is_some() {
             return;
         }
         for entry in tab.entries.iter_mut().filter(|entry| entry.is_dir() && entry.name.as_ref() != "..") {
@@ -466,6 +479,10 @@ impl App {
         }
         let counting = self.usage_scanning(pane);
         if !counting && self.usage_valid(pane).is_none() {
+            if self.inside_archive() {
+                self.status = "Inside an archive".into();
+                return;
+            }
             self.begin_usage(pane, sender);
             // A network disk asks first. Following waits for the answer and the count.
             if !self.usage_scanning(pane) {

@@ -424,6 +424,8 @@ fn read_seven(path: &Path, name: &str, bin: Option<&Path>, cancel: &AtomicBool) 
             std::ffi::OsStr::new("-y"),
             std::ffi::OsStr::new("-bso0"),
             std::ffi::OsStr::new("-bsp0"),
+            // A member named like a switch or @listfile is still a name.
+            std::ffi::OsStr::new("--"),
             path.as_os_str(),
             std::ffi::OsStr::new(name),
         ],
@@ -1833,7 +1835,7 @@ fn write_7z_member(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<(), Fail> {
-    let mut child = spawn_7z(bin, &[std::ffi::OsStr::new("x"), std::ffi::OsStr::new("-so"), std::ffi::OsStr::new("-y"), std::ffi::OsStr::new("-bso0"), std::ffi::OsStr::new("-bsp0"), archive.as_os_str(), std::ffi::OsStr::new(name)], password)?;
+    let mut child = spawn_7z(bin, &[std::ffi::OsStr::new("x"), std::ffi::OsStr::new("-so"), std::ffi::OsStr::new("-y"), std::ffi::OsStr::new("-bso0"), std::ffi::OsStr::new("-bsp0"), std::ffi::OsStr::new("--"), archive.as_os_str(), std::ffi::OsStr::new(name)], password)?;
     let mut input = child.stdout.take().ok_or_else(|| Fail::Message("7z produced no output".into()))?;
     let (err_tx, err_rx) = mpsc::channel();
     if let Some(mut pipe) = child.stderr.take() {

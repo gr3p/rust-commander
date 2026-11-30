@@ -259,6 +259,10 @@ impl App {
                 self.touch(id);
                 continue;
             }
+            // A reload of the folder would close the archive the pane is browsing.
+            if self.state.tab(id).packed.is_some() {
+                continue;
+            }
             let (path, token) = self.state.refresh(id);
             let tab = self.state.pane(id).active;
             self.spawn_load(sender, id, tab, path, token);
@@ -619,6 +623,7 @@ impl App {
     pub(in crate::ui::app) fn ask_pack(&mut self, sources: &[PathBuf], dest: &str, tx: relm4::Sender<Msg>) {
         use rust_commander::pack::{self, Format, Options};
         self.close_dialog();
+        self.pack_sources = sources.to_vec();
         let win = gtk::Window::new();
         win.set_title(Some("Pack"));
         win.set_modal(true);
@@ -832,7 +837,7 @@ impl App {
                 }
             }
         };
-        let sources = self.state.selected_paths(self.state.active);
+        let sources = self.pack_sources.clone();
         let cwd = self.state.tab(self.state.active).path.clone();
         let Some(pipes) = self.open_job(Work::Pack) else { return };
         self.status = "Compressing...".into();
@@ -1003,6 +1008,10 @@ impl App {
 
     fn sfv_to_check(&self) -> Result<PathBuf, &'static str> {
         let tab = self.state.tab(self.state.active);
+        // Archive rows are not files in the folder.
+        if tab.packed.is_some() {
+            return Err("Inside an archive");
+        }
         let mut found = None;
         for entry in &tab.entries {
             if entry.is_dir() || !is_check_file(Path::new(entry.name.as_ref())) {
@@ -1498,7 +1507,8 @@ fn focus_filename(entry: &gtk::Entry) {
     gtk::glib::idle_add_local_once(move || {
         entry.grab_focus();
         let text = entry.text();
-        let end = text.rfind('.').map(|i| i as i32).unwrap_or(text.len() as i32);
+        // select_region counts characters, not bytes.
+        let end = text.rfind('.').map_or(text.chars().count(), |i| text[..i].chars().count()) as i32;
         entry.select_region(0, end);
     });
 }

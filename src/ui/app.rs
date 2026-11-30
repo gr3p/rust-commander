@@ -223,6 +223,8 @@ pub struct App {
     meter: Option<f64>,
     pending: Option<PendingUnpack>,
     queued: Option<Queued>,
+    // What the open Pack dialog lists. The marks may differ, as with Pack on one row from the row menu.
+    pack_sources: Vec<PathBuf>,
     queue: Option<queue::QueueUi>,
     lister: Option<ListerUi>,
     lister_wait: bool,
@@ -414,6 +416,7 @@ impl SimpleComponent for App {
             meter: None,
             pending: None,
             queued: None,
+            pack_sources: Vec::new(),
             queue: None,
             lister: None,
             lister_gen: 0,
@@ -1569,6 +1572,7 @@ impl App {
         }
         if entry.is_dir() {
             if self.state.open_archive_dir(id, entry.name.as_ref()) {
+                self.drop_filter_box(id);
                 self.touch(id);
                 self.note_preview_target();
             }
@@ -1585,6 +1589,7 @@ impl App {
         let id = self.state.active;
         match self.state.climb_archive(id) {
             Some(true) => {
+                self.drop_filter_box(id);
                 self.touch(id);
                 self.note_preview_target();
             }
@@ -1598,6 +1603,7 @@ impl App {
         if !self.state.close_archive(id) {
             return;
         }
+        self.touch(id);
         let (path, token) = self.state.refresh(id);
         let tab_index = self.state.pane(id).active;
         self.spawn_load(sender, id, tab_index, path, token);
@@ -2040,7 +2046,7 @@ impl App {
             };
             let usage = self.usage_modes[pane]
                 .as_ref()
-                .filter(|_| self.state.tab(id).packed.is_none())
+                .filter(|_| self.state.tab(id).packed.is_none() && !self.state.tab(id).feed)
                 .filter(|held| held.tab == tab_active && held.view.path == self.state.tab(id).path)
                 .map(|held| &held.view);
             let ui = &self.shell.panes[pane];
@@ -2654,7 +2660,7 @@ impl App {
         };
         let on = self.state.visible(id).get(index).is_some_and(|&slot| {
             let entry = &self.state.tab(id).entries[slot];
-            let path = rust_commander::listing::entry_path(&self.state.tab(id).path, entry);
+            let path = rust_commander::state::AppState::entry_mark(self.state.tab(id), entry);
             self.state.tab(id).marked.contains(&path)
         });
         obj.set_marked(on);

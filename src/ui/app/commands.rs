@@ -106,6 +106,9 @@ impl App {
             Act::View => self.open_viewer(sender),
             Act::Edit => self.open_external(false),
             Act::NewFile => {
+                if self.hold_archive() {
+                    return;
+                }
                 self.ask = Some(Ask::CreateFile);
                 self.ask_text("New file", "", tx);
             }
