@@ -290,15 +290,17 @@ impl App {
     /// The big player plays what the list shows. If a filter or hidden files changed that, the playlist is made again.
     fn refresh_playlist(&mut self) {
         let Some(session) = &self.audio.session else { return };
-        if session.mode != Mode::Full || session.explicit || self.state.tab(session.source).path != session.folder {
+        let tab = self.state.tab(session.source);
+        if session.mode != Mode::Full || session.explicit || tab.path != session.folder || tab.packed.is_some() {
             return;
         }
         let Some(track) = self.audio.target.clone() else { return };
-        let (source, same) = (session.source, session.list.items() == self.audio_siblings(session.source).as_slice());
-        if same {
+        let siblings = self.audio_siblings(session.source);
+        // A filter that hides the track, or a folder still loading, says nothing about the list. Keep it.
+        if session.list.items() == siblings.as_slice() || !siblings.contains(&track) {
             return;
         }
-        let list = Playlist::new(self.audio_siblings(source), &track, self.cfg.player_shuffle, self.cfg.repeat(), seed());
+        let list = Playlist::new(siblings, &track, self.cfg.player_shuffle, self.cfg.repeat(), seed());
         if let Some(session) = self.audio.session.as_mut() {
             session.list = list;
         }
@@ -524,21 +526,24 @@ impl App {
         }
         match event {
             Event::Loaded { generation, info } if generation == self.audio.generation => {
+                // Failures are not reset here: a device that fails right after Loaded would skip forever.
                 self.audio.problem = None;
-                self.audio.failures = 0;
                 let embedded = info.cover.clone();
                 self.audio.info = Some(info);
                 self.spawn_cover(generation, embedded, sender);
             }
             Event::Failed { generation, message, unsupported } if generation == self.audio.generation => {
                 self.audio.problem = Some((message, unsupported));
-                self.audio.failures += 1;
+                self.audio.failures = if self.audio.skipping { self.audio.failures + 1 } else { 1 };
                 let more = self.audio.session.as_ref().is_some_and(|session| self.audio.failures < session.list.len());
                 if self.audio.skipping && more {
                     self.skip_failed(sender);
                 }
             }
-            Event::Ended { generation } if generation == self.audio.generation => self.audio_advance(sender),
+            Event::Ended { generation } if generation == self.audio.generation => {
+                self.audio.failures = 0;
+                self.audio_advance(sender);
+            }
             _ => {}
         }
     }
@@ -615,7 +620,8 @@ impl App {
             detail: info.map(audio::describe).unwrap_or_default(),
             message,
             playing: state == State::Playing,
-            can_toggle: matches!(state, State::Playing | State::Paused | State::Ended),
+            // A failed or stopped track plays again, as Space does.
+            can_toggle: self.audio.target.is_some(),
             can_skip: tracks > 1,
             position_ms: position.as_millis() as u64,
             duration_ms: duration.map(|d| d.as_millis() as u64),
@@ -1030,6 +1036,13 @@ impl App {
 
     /// Tab goes left panel, right panel, player, and round again. With the quick view up there is one
     /// panel, so it goes panel, player, panel.
+    /// The Player command: the keys go to the player, wherever the panes are.
+    pub(in crate::ui::app) fn audio_take_focus(&mut self) {
+        if self.audio_alive() {
+            self.audio.focus = true;
+        }
+    }
+
     pub(in crate::ui::app) fn audio_tab(&mut self, back: bool) {
         self.audio_tab_step(back);
         self.audio_note("tab");

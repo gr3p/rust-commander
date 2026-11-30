@@ -272,10 +272,20 @@ impl Visualizer {
                 draw_ink(cr, state.style, f64::from(w), f64::from(h), &state.scene, &state.colors, ink(state.density));
             }
         });
-        let live = Rc::clone(&state);
-        area.add_tick_callback(move |area, clock| {
-            tick(area, clock.frame_time(), &mut live.borrow_mut());
-            gtk::glib::ControlFlow::Continue
+        // A tick callback keeps the frame clock running, so it lives only while the player is on screen.
+        let ticking: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
+        let (live, slot) = (Rc::clone(&state), Rc::clone(&ticking));
+        area.connect_map(move |area| {
+            let live = Rc::clone(&live);
+            *slot.borrow_mut() = Some(area.add_tick_callback(move |area, clock| {
+                tick(area, clock.frame_time(), &mut live.borrow_mut());
+                gtk::glib::ControlFlow::Continue
+            }));
+        });
+        area.connect_unmap(move |_| {
+            if let Some(id) = ticking.borrow_mut().take() {
+                id.remove();
+            }
         });
         Self { area, state }
     }

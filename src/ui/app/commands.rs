@@ -240,7 +240,7 @@ impl App {
             Act::AudioExpand => self.audio_expand(sender),
             Act::AudioClose => self.audio_close(sender),
             Act::AudioExternal => self.audio_open_external(),
-            Act::AudioFocus => self.audio_tab(false),
+            Act::AudioFocus => self.audio_take_focus(),
             Act::AudioSend => self.audio_send(false, sender),
             Act::AudioAdd => self.audio_add(false, sender),
             Act::Drive => self.status = "Press Ctrl+1 to Ctrl+9".into(),
