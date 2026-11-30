@@ -29,7 +29,7 @@ pub fn install_panic_hook() {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let trace = std::backtrace::Backtrace::force_capture();
         let line = format!("{} panic thread={thread} {info}\n{trace}\n", stamp());
-        // try_lock: the panic may have happened while this thread held the log.
+        // try_lock: the panic may have happened while this thread held the log. Busy or poisoned, append directly.
         if let Ok(mut slot) = LOG.try_lock() {
             if slot.is_none() {
                 *slot = open(&path());
@@ -39,6 +39,8 @@ pub fn install_panic_hook() {
                 let _ = sink.file.flush();
                 sink.size += line.len() as u64;
             }
+        } else if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path()) {
+            let _ = file.write_all(line.as_bytes());
         }
         default(info);
     }));
