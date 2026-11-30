@@ -518,16 +518,22 @@ pub struct PreviewSlot {
     pub generation: u64,
     pub rev: u64,
     pub body: PreviewBody,
+    /// The generation the body belongs to. Behind `generation` while the next file decodes.
+    pub shown: u64,
 }
 
 impl PreviewSlot {
     pub fn set_body(&mut self, body: PreviewBody) {
         self.body = body;
         self.rev = self.rev.wrapping_add(1);
+        self.shown = self.generation;
     }
 
-    /// Turns the shown picture a quarter. Does nothing when the slot holds no picture.
+    /// Turns the shown picture a quarter. Does nothing when the slot holds no picture, or still the previous file's.
     pub fn rotate_image(&mut self, clockwise: bool) -> bool {
+        if self.shown != self.generation {
+            return false;
+        }
         let PreviewBody::Image { width, height, pixels } = &self.body else { return false };
         let (width, height, pixels) = crate::imageview::rotate_quarter(*width, *height, pixels, clockwise);
         self.set_body(PreviewBody::Image { width, height, pixels });
@@ -553,6 +559,16 @@ pub fn apply_preview(slot: &mut PreviewSlot, generation: u64, body: PreviewBody)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotate_waits_for_the_next_picture() {
+        let mut slot = PreviewSlot::default();
+        slot.set_body(PreviewBody::Image { width: 2, height: 1, pixels: vec![0; 8] });
+        slot.generation += 1;
+        assert!(!slot.rotate_image(true));
+        slot.set_body(PreviewBody::Image { width: 2, height: 1, pixels: vec![0; 8] });
+        assert!(slot.rotate_image(true));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rust-commander-edit-{name}-{}", std::process::id()));
