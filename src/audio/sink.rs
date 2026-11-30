@@ -11,6 +11,8 @@ pub trait Sink: Send {
     fn flush(&mut self);
     /// Frames queued but not yet heard.
     fn delay(&mut self) -> u64;
+    /// The track has no more audio. Starts a device that waits for a fuller queue, or a short sound is never heard.
+    fn finish(&mut self) {}
 }
 
 /// Opens a sink for a sample rate and channel count.

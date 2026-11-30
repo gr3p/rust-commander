@@ -577,6 +577,10 @@ impl Engine {
             Phase::Draining { since, wait } => {
                 let left = wait.saturating_sub(since.elapsed());
                 if left.is_zero() {
+                    // Ended at once, Repeat One would reload the same file in a tight loop.
+                    if play.start_frames + play.written == 0 {
+                        return Step::Failed("The file has no sound".into());
+                    }
                     return Step::Finished;
                 }
                 let queued = (left.as_secs_f64() * f64::from(rate)) as u64;
@@ -648,6 +652,7 @@ enum Step {
 }
 
 fn drain_phase(play: &mut Playback) -> Phase {
+    play.sink.finish();
     let queued = play.sink.delay();
     let wait = Duration::from_secs_f64(queued as f64 / f64::from(play.rate.max(1))).min(DRAIN_LIMIT);
     Phase::Draining { since: Instant::now(), wait }
