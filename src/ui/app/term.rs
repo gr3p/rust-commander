@@ -58,11 +58,18 @@ impl App {
         let paste = gtk::GestureClick::new();
         paste.set_button(gtk::gdk::BUTTON_SECONDARY);
         paste.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let target = term.clone();
+        let tx = sender.input_sender().clone();
+        let window = self.shell.window.clone();
         paste.connect_pressed(move |gesture, _, _, _| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            target.grab_focus();
-            target.paste_clipboard();
+            // The tile that takes the keys must also be current, or Ctrl+W closes another shell.
+            let from_files = gtk::prelude::GtkWindowExt::focus(&window).is_none_or(|widget| !widget.has_css_class("panel-shell"));
+            tx.emit(Msg::SelectShell(id, from_files));
+            // The widget, not a clone of the terminal: a closure holding its own widget never frees it.
+            if let Some(term) = gesture.widget().and_then(|widget| widget.downcast::<Terminal>().ok()) {
+                term.grab_focus();
+                term.paste_clipboard();
+            }
         });
         term.add_controller(paste);
         let tx = sender.input_sender().clone();
@@ -109,9 +116,8 @@ impl App {
         row.append(&caption);
         button.set_child(Some(&row));
         let tx = sender.input_sender().clone();
-        let blink = button.clone();
         let window = self.shell.window.clone();
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |blink| {
             let from_files = gtk::prelude::GtkWindowExt::focus(&window).is_none_or(|widget| !widget.has_css_class("panel-shell"));
             let tx = tx.clone();
             let blink = blink.clone();
@@ -203,6 +209,7 @@ impl App {
     pub(in crate::ui::app) fn on_shell_exited(&mut self, id: u64) {
         let Some(pos) = self.shell.shells.iter().position(|shell| shell.id == id) else { return };
         let was_current = self.shell.shell_current == Some(id);
+        let refocus = self.shell_has_focus();
         let shell = self.shell.shells.remove(pos);
         if let Some(parent) = shell.tile.parent() {
             if let Ok(grid) = parent.downcast::<gtk::Grid>() {
@@ -227,6 +234,10 @@ impl App {
             }
         }
         self.layout_shells();
+        // Moving a tile in the grid unparents it, and GTK then drops the window focus.
+        if refocus {
+            self.grab_shell();
+        }
     }
 
     fn open_current_shell(&mut self) {
@@ -239,6 +250,7 @@ impl App {
         if let Some(pane) = self.shell.shell_pane {
             if self.state.active.index() == pane {
                 self.state.active = self.state.active.other();
+                self.shell.active.set(self.state.active.index());
             }
         }
         self.layout_shells();

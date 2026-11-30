@@ -337,6 +337,8 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
                     }
                     Some(ShellClip::CopyIfSelected) if term.has_selection() => {
                         term.copy_clipboard_format(vte4::Format::Text);
+                        // Otherwise the next Ctrl+C copies again and never interrupts.
+                        term.unselect_all();
                         return gtk::glib::Propagation::Stop;
                     }
                     Some(ShellClip::Paste) => {
