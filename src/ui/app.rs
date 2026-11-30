@@ -1268,8 +1268,13 @@ impl App {
                 self.spawn_transfer(items, Kind::Move, sender);
             }
             Some(Ask::CopyAs(src)) => {
-                let dest = src.parent().unwrap_or(Path::new(".")).join(text.trim());
-                self.spawn_transfer(vec![(src, dest)], Kind::Copy, sender);
+                // "." or ".." would merge the copy into an existing folder.
+                if let Err(err) = ops::check_name(text.trim()) {
+                    self.status = err.to_string();
+                } else {
+                    let dest = src.parent().unwrap_or(Path::new(".")).join(text.trim());
+                    self.spawn_transfer(vec![(src, dest)], Kind::Copy, sender);
+                }
             }
             Some(Ask::Rename(path)) => match ops::rename_in_place(&path, text.trim()) {
                 Ok(_) => self.refresh_active(sender),

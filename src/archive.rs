@@ -655,8 +655,10 @@ enum Seen {
 fn classify(entry: &tar::Entry<Box<dyn Read>>) -> Result<Option<Seen>, Fail> {
     let Some(kind) = tar_kind(entry.header().entry_type()) else { return Ok(None) };
     let path = entry.path()?;
-    let Some(raw) = path.to_str() else { return Ok(None) };
-    let Some(name) = slash(raw) else { return Ok(None) };
+    // Reported, not dropped in silence: "Done" with files missing invites deleting the archive.
+    let Some(name) = path.to_str().and_then(slash) else {
+        return Ok(Some(Seen::Skip { name: path.to_string_lossy().into_owned(), kind: "unsafe or non-UTF-8 name" }));
+    };
     Ok(Some(match kind {
         TarKind::File => Seen::File { name, size: entry.size() },
         TarKind::Dir => Seen::Dir { name },
@@ -2612,7 +2614,8 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         let cancel = AtomicBool::new(false);
         let err = extract(&archive, &dest, None, None, &cancel, &mut |_| {}, &mut no_conflict).unwrap_err().to_string();
-        assert!(err.starts_with("Skipped 2 special entries, 4 unpacked OK"), "{err}");
+        assert!(err.starts_with("Skipped 4 special entries, 4 unpacked OK"), "{err}");
+        assert!(err.contains("../evil.txt (unsafe or non-UTF-8 name)"), "{err}");
         assert!(err.contains("link (symlink)"), "{err}");
         assert!(err.contains("hard (hard link)"), "{err}");
         assert_eq!(fs::read_to_string(dest.join("ok.txt")).unwrap(), "hello");

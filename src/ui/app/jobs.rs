@@ -1638,9 +1638,10 @@ pub(in crate::ui::app) fn conflict_window(
 }
 
 pub(in crate::ui::app) fn items_into(sources: Vec<PathBuf>, dest_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
-    sources.into_iter().map(|src| {
-        let name = src.file_name().unwrap_or_default().to_os_string();
-        (src, dest_dir.join(name))
+    // A path with no name (one ending in "..") would copy into the folder itself.
+    sources.into_iter().filter_map(|src| {
+        let name = src.file_name()?.to_os_string();
+        Some((src, dest_dir.join(name)))
     }).collect()
 }
 

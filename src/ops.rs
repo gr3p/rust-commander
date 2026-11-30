@@ -547,6 +547,10 @@ fn copy_loop(
             return Err(err);
         }
         if n == 0 {
+            // Some kernels and FUSE file systems end copy_file_range early. The source length decides.
+            if (off_in as u64) < input.metadata()?.len() {
+                return copy_read_write(input, output, off_in as u64, cancel, pause, on_chunk);
+            }
             return Ok(None);
         }
         on_chunk(n as u64);
@@ -622,7 +626,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     target.commit(temp.path())
 }
 
-fn check_name(name: &str) -> io::Result<()> {
+pub fn check_name(name: &str) -> io::Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad file name"));
     }
