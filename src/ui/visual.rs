@@ -242,6 +242,7 @@ struct State {
 pub struct Visualizer {
     pub area: gtk::DrawingArea,
     state: Rc<RefCell<State>>,
+    ticking: Rc<RefCell<Option<gtk::TickCallbackId>>>,
 }
 
 impl Visualizer {
@@ -272,26 +273,27 @@ impl Visualizer {
                 draw_ink(cr, state.style, f64::from(w), f64::from(h), &state.scene, &state.colors, ink(state.density));
             }
         });
-        // A tick callback keeps the frame clock running, so it lives only while the player is on screen.
+        // A tick callback keeps the frame clock running, so it lives only while there is something to move.
         let ticking: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::default();
         let (live, slot) = (Rc::clone(&state), Rc::clone(&ticking));
-        area.connect_map(move |area| {
-            let live = Rc::clone(&live);
-            *slot.borrow_mut() = Some(area.add_tick_callback(move |area, clock| {
-                tick(area, clock.frame_time(), &mut live.borrow_mut());
-                gtk::glib::ControlFlow::Continue
-            }));
-        });
+        area.connect_map(move |area| arm(area, &live, &slot));
+        let slot = Rc::clone(&ticking);
         area.connect_unmap(move |_| {
-            if let Some(id) = ticking.borrow_mut().take() {
+            if let Some(id) = slot.borrow_mut().take() {
                 id.remove();
             }
         });
-        Self { area, state }
+        Self { area, state, ticking }
+    }
+
+    /// Starts the frame ticks again after they stopped for silence, as when the music starts.
+    pub fn wake(&self) {
+        arm(&self.area, &self.state, &self.ticking);
     }
 
     pub fn set_scope(&self, scope: Scope) {
         self.state.borrow_mut().scope = Some(scope);
+        self.wake();
     }
 
     pub fn set_style(&self, style: VisualStyle) {
@@ -300,6 +302,8 @@ impl Visualizer {
             state.style = style;
             state.resting = false;
             self.area.queue_draw();
+            drop(state);
+            self.wake();
         }
     }
 
@@ -318,6 +322,8 @@ impl Visualizer {
         state.analyzer.set_fall(fall_scale(smooth));
         state.resting = false;
         self.area.queue_draw();
+        drop(state);
+        self.wake();
     }
 
     pub fn set_on(&self, on: bool) {
@@ -326,15 +332,36 @@ impl Visualizer {
             state.on = on;
             state.resting = false;
             self.area.queue_draw();
+            drop(state);
+            self.wake();
         }
     }
 }
 
-fn tick(area: &gtk::DrawingArea, frame_time: i64, state: &mut State) {
+fn arm(area: &gtk::DrawingArea, state: &Rc<RefCell<State>>, slot: &Rc<RefCell<Option<gtk::TickCallbackId>>>) {
+    if slot.borrow().is_some() || !area.is_mapped() {
+        return;
+    }
+    let (live, mine) = (Rc::clone(state), Rc::clone(slot));
+    let id = area.add_tick_callback(move |area, clock| {
+        if tick(area, clock.frame_time(), &mut live.borrow_mut()) {
+            gtk::glib::ControlFlow::Continue
+        } else {
+            // Break removes the callback, so the id is only forgotten here.
+            mine.borrow_mut().take();
+            gtk::glib::ControlFlow::Break
+        }
+    });
+    *slot.borrow_mut() = Some(id);
+}
+
+/// One frame. False when nothing will move until the music or a setting changes.
+fn tick(area: &gtk::DrawingArea, frame_time: i64, state: &mut State) -> bool {
     let dt = state.last_frame.map_or(0.016, |last| ((frame_time - last) as f32 / 1_000_000.0).clamp(0.001, 0.1));
     state.last_frame = Some(frame_time);
     if !state.on || !area.is_mapped() {
-        return;
+        state.last_frame = None;
+        return false;
     }
     let version = rust_commander::theme::version();
     if version != state.colors_at {
@@ -373,6 +400,11 @@ fn tick(area: &gtk::DrawingArea, frame_time: i64, state: &mut State) {
         area.queue_draw();
     }
     state.resting = !busy;
+    let keep = playing || !state.resting;
+    if !keep {
+        state.last_frame = None;
+    }
+    keep
 }
 
 #[cfg(test)]

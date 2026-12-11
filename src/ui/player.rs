@@ -421,6 +421,7 @@ impl PlayerView {
         self.visual.set_on(look.visual_on);
         self.visual.set_style(look.visual);
         self.visual.set_tune(look.strength, look.smooth, look.density);
+        self.visual.wake();
         show_knob(&self.strength, look.strength);
         show_knob(&self.smooth, look.smooth);
         show_knob(&self.density, look.density);

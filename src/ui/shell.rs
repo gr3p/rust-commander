@@ -150,19 +150,26 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     paned.set_end_child(Some(&right.frame));
     paned.set_resize_start_child(true);
     paned.set_resize_end_child(true);
-    // Keep the divider centred on every window resize.
-    let last_width = Cell::new(0);
-    let tx_tick = sender.clone();
-    paned.add_tick_callback(move |paned, _| {
-        let width = paned.width();
-        if width != last_width.get() {
-            last_width.set(width);
-            if width > 0 {
-                paned.set_position(width / 2);
-                tx_tick.emit(super::msg::Msg::PanesResized);
-            }
+    // Keep the divider centred on every window resize. A new width shows as a new max-position,
+    // so one frame tick handles it instead of a tick that keeps the frame clock running.
+    let last_width = Rc::new(Cell::new(0));
+    let pending = Rc::new(Cell::new(false));
+    let tx_size = sender.clone();
+    paned.connect_max_position_notify(move |paned| {
+        if pending.replace(true) {
+            return;
         }
-        gtk::glib::ControlFlow::Continue
+        let (last_width, pending, tx) = (Rc::clone(&last_width), Rc::clone(&pending), tx_size.clone());
+        paned.add_tick_callback(move |paned, _| {
+            pending.set(false);
+            let width = paned.width();
+            if width > 0 && width != last_width.get() {
+                last_width.set(width);
+                paned.set_position(width / 2);
+                tx.emit(super::msg::Msg::PanesResized);
+            }
+            gtk::glib::ControlFlow::Break
+        });
     });
     let tx = sender.clone();
     paned.connect_position_notify(move |_| tx.emit(super::msg::Msg::PanesResized));
