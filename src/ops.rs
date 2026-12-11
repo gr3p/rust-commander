@@ -216,8 +216,8 @@ fn one(
             Choice::OverwriteAll => *policy = Policy::Overwrite,
             Choice::Overwrite => {}
         }
-        // A file is replaced by the final rename, so a failed copy keeps the old one.
-        if is_link || is_dir {
+        // A file or link is replaced by the final rename, so a failed copy keeps the old one.
+        if is_dir {
             fs::remove_file(dest)?;
             target.existing = None;
         }
@@ -225,8 +225,18 @@ fn one(
 
     if is_link {
         ready_parent(dest, make_parent)?;
-        let target = fs::read_link(src)?;
-        std::os::unix::fs::symlink(&target, dest)?;
+        let link = fs::read_link(src)?;
+        if target.existing.is_some() {
+            // Made beside the old file first: a disk without links (FAT) must not cost the old file.
+            let temp = tempfile::Builder::new()
+                .prefix(".rust-commander-partial-")
+                .make_in(dest.parent().unwrap_or_else(|| Path::new(".")), |path| std::os::unix::fs::symlink(&link, path))?
+                .into_temp_path();
+            target.commit(&temp)?;
+            let _ = temp.keep();
+        } else {
+            std::os::unix::fs::symlink(&link, dest)?;
+        }
         if kind == Kind::Move {
             fs::remove_file(src)?;
         }
@@ -725,6 +735,30 @@ mod safety_tests {
         assert_eq!(fs::read(&other).unwrap(), b"move");
         assert_eq!(fs::read(&dest).unwrap(), b"copy");
         write_atomic(&dest, b"after").unwrap();
+    }
+
+    #[test]
+    fn a_link_never_removes_a_file_it_did_not_ask_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("link");
+        let dest = dir.path().join("target");
+        std::os::unix::fs::symlink("somewhere", &src).unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let off = AtomicBool::new(false);
+        let result = transfer(&[(src.clone(), dest.clone())], Kind::Copy, &off, &off, &mut |_| {}, &mut |_, dest| {
+            let replacement = dest.with_file_name("replacement");
+            fs::write(&replacement, b"new external contents").unwrap();
+            fs::rename(replacement, dest).unwrap();
+            Choice::Overwrite
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"new external contents");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+
+        fs::write(&dest, b"old").unwrap();
+        assert!(!copy(&src, &dest, &mut |_| {}).unwrap().cancelled);
+        assert_eq!(fs::read_link(&dest).unwrap(), Path::new("somewhere"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
