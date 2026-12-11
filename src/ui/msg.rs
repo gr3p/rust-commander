@@ -74,6 +74,9 @@ pub enum Msg {
     PickPlace(usize, std::path::PathBuf),
     Mount(usize, std::path::PathBuf),
     DiskInfo(Option<std::path::PathBuf>),
+    // Answers read on a thread, so a silent network mount cannot hold the window. An older generation is dropped.
+    DiskInfoRead(u64, Result<rust_commander::places::DiskInfo, String>),
+    EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
     // Disk usage. The number is the count the answer belongs to; an older one is dropped.
     UsageTick(u64, rust_commander::usage::Snapshot),
     UsageDone(u64, Result<rust_commander::usage::Report, String>),
@@ -182,6 +185,9 @@ pub enum Msg {
         link: String,
     },
     SumKind(u8),
+    LinkMade(Result<(), String>),
+    // The checksum file's name, its kind, and whether a file already has that name.
+    SumTarget(std::path::PathBuf, rust_commander::sum::Kind, bool),
     EncodePick {
         decode: bool,
         codec: u8,

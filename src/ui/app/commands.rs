@@ -244,7 +244,7 @@ impl App {
             Act::AudioSend => self.audio_send(false, sender),
             Act::AudioAdd => self.audio_add(false, sender),
             Act::Drive => self.status = "Press Ctrl+1 to Ctrl+9".into(),
-            Act::DiskInfo => self.show_disk_info(None),
+            Act::DiskInfo => self.show_disk_info(None, sender),
             Act::DiskUsage => self.toggle_usage(sender),
             Act::DiskUsageFollow => self.toggle_usage_follow(sender),
             Act::Mount => self.open_mount(sender),

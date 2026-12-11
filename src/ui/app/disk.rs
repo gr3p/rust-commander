@@ -7,12 +7,30 @@ use relm4::prelude::*;
 use rust_commander::places::{self, DiskInfo};
 
 use super::App;
+use crate::ui::msg::Msg;
 
 impl App {
     // `None` is the disk under the active panel, which is what the hotkey asks for.
-    pub(in crate::ui::app) fn show_disk_info(&mut self, path: Option<PathBuf>) {
+    // The disk is asked on a thread: a silent network mount must not hold the window.
+    pub(in crate::ui::app) fn show_disk_info(&mut self, path: Option<PathBuf>, sender: &ComponentSender<Self>) {
         let dir = path.unwrap_or_else(|| self.state.tab(self.state.active).path.clone());
-        let info = match places::disk_info(&dir) {
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        self.disk_wait = Some(super::DiskWait { generation, dialog: self.dialog.clone() });
+        self.paint_wait();
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            tx.emit(Msg::DiskInfoRead(generation, places::disk_info(&dir).map_err(|err| err.to_string())));
+        });
+    }
+
+    pub(in crate::ui::app) fn disk_info_read(&mut self, generation: u64, read: Result<DiskInfo, String>) {
+        let Some(wait) = self.disk_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        if self.dialog.as_ref().is_some_and(|win| win.is_visible() && Some(win) != wait.dialog.as_ref()) {
+            return;
+        }
+        let info = match read {
             Ok(info) => info,
             Err(err) => {
                 self.status = format!("Disk info: {err}");
@@ -53,6 +71,101 @@ impl App {
         win.present();
         ok.grab_focus();
         self.dialog = Some(win);
+    }
+}
+
+// Disk info and Edit on a mount that goes silent, through the real message loop. The silence lasts while the file
+// named by RUST_COMMANDER_SMOKE_NETFS_HANG exists (scripts/slowfs.py --hang-file); each call must return at once,
+// and its answer must still arrive once the mount speaks again.
+static SMOKE_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl App {
+    pub(in crate::ui::app) fn smoke_net_ui(&mut self, step: u32, mount: &std::path::Path, sender: &ComponentSender<Self>) {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let fail = |why: &str| -> ! {
+            eprintln!("SMOKE_NET_FAIL {why}");
+            std::process::exit(1)
+        };
+        let Some(marker) = std::env::var_os("RUST_COMMANDER_SMOKE_NETFS_HANG").map(PathBuf::from) else { fail("no hang file named") };
+        // The mount is quiet for a while. A window that waits on it would be stuck as long.
+        let hang = |marker: &PathBuf| {
+            if std::fs::write(marker, b"").is_err() {
+                fail("cannot make the hang file");
+            }
+            let marker = marker.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = std::fs::remove_file(marker);
+            });
+        };
+        let quick = |what: &str, start: Instant| {
+            if start.elapsed() > Duration::from_secs(1) {
+                fail(&format!("{what} held the window for {:?}", start.elapsed()));
+            }
+        };
+        let id = rust_commander::state::PaneId::Left;
+        let preview_text = |app: &Self| {
+            let buffer = app.shell.panes[id.other().index()].preview.buffer();
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+        };
+        if step > 80 {
+            fail(&format!("nothing happened in time, phase {}", SMOKE_PHASE.load(Ordering::Relaxed)));
+        }
+        match SMOKE_PHASE.load(Ordering::Relaxed) {
+            0 => {
+                let token = self.state.navigate(id, mount.to_path_buf(), true);
+                let Ok(entries) = rust_commander::listing::read_dir(mount) else { fail("cannot list the mount") };
+                self.state.apply_listing(id, self.state.pane(id).active, token, entries);
+                self.state.active = id;
+                let Some(pos) = self.state.visible(id).iter().position(|&i| self.state.tab(id).entries[i].name.as_ref() == "note.txt") else {
+                    fail("note.txt is not listed")
+                };
+                self.state.set_cursor(pos);
+                self.state.quick_view = true;
+                self.touch(id);
+                SMOKE_PHASE.store(1, Ordering::Relaxed);
+            }
+            1 => {
+                hang(&marker);
+                let start = Instant::now();
+                self.show_disk_info(Some(mount.to_path_buf()), sender);
+                quick("Disk info", start);
+                let start = Instant::now();
+                self.toggle_quick_edit(sender);
+                quick("Edit in quick view", start);
+                SMOKE_PHASE.store(2, Ordering::Relaxed);
+            }
+            2 => {
+                let info = self.dialog.as_ref().and_then(|win| win.title()).is_some_and(|title| title == "Disk info");
+                if !(info && self.shell.editing.get() && preview_text(self) == "hello\n") {
+                    return;
+                }
+                self.close_dialog();
+                self.stop_quick_edit(false, sender);
+                self.open_lister(sender);
+                SMOKE_PHASE.store(3, Ordering::Relaxed);
+            }
+            3 => {
+                if self.lister.is_none() {
+                    return;
+                }
+                hang(&marker);
+                let start = Instant::now();
+                self.start_lister_edit(sender);
+                quick("Edit in the viewer", start);
+                SMOKE_PHASE.store(4, Ordering::Relaxed);
+            }
+            _ => {
+                let Some(lister) = self.lister.as_ref() else { fail("the viewer closed") };
+                let buffer = lister.view.buffer();
+                if !(self.lister_editing() && buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "hello\n") {
+                    return;
+                }
+                println!("SMOKE_NET_OK disk info and Edit answered while the mount was silent");
+                std::process::exit(0);
+            }
+        }
     }
 }
 

@@ -18,8 +18,10 @@ impl App {
             return;
         };
         let place = self.state.tab(self.state.active.other()).path.clone();
-        let suggested = suggested_link_name(&target, &place);
-        let target_is_file = target.is_file();
+        // From the listings: a stat here would wait on a silent network mount. Making the link checks again.
+        let other = self.state.tab(self.state.active.other());
+        let suggested = suggested_link_name(&target, &place, |name| other.entries.iter().any(|entry| entry.name.as_ref() == name));
+        let target_is_file = self.state.cursor_entry(self.state.active).is_some_and(|entry| !entry.is_dir());
         let target_text = target.display().to_string();
         self.close_dialog();
         let win = gtk::Window::new();
@@ -113,27 +115,20 @@ impl App {
 
     pub(in crate::ui::app) fn make_link(&mut self, symbolic: bool, target: String, link: String, sender: &ComponentSender<Self>) {
         self.close_dialog();
-        let target = PathBuf::from(target);
-        let link = PathBuf::from(link);
-        let result = if symbolic {
-            std::os::unix::fs::symlink(&target, &link)
-        } else if !target.is_file() {
-            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link needs a file"))
-        } else {
-            match (std::fs::symlink_metadata(&target), link.parent().and_then(|dir| std::fs::metadata(dir).ok())) {
-                (Ok(file), Some(dir)) if file.dev() != dir.dev() => {
-                    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link must stay on the same filesystem"))
-                }
-                (Ok(_), Some(_)) => std::fs::hard_link(&target, &link),
-                _ => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Target or folder is missing")),
-            }
-        };
-        match result {
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let made = link_now(symbolic, &PathBuf::from(target), &PathBuf::from(link)).map_err(|err| err.to_string());
+            tx.emit(Msg::LinkMade(made));
+        });
+    }
+
+    pub(in crate::ui::app) fn link_made(&mut self, made: Result<(), String>, sender: &ComponentSender<Self>) {
+        match made {
             Ok(()) => {
                 self.status = "Link created".into();
                 self.refresh_both(sender);
             }
-            Err(err) => self.status = err.to_string(),
+            Err(err) => self.status = err,
         }
     }
 
@@ -186,7 +181,16 @@ impl App {
         };
         let sources = self.state.selected_paths(self.state.active);
         let dest = self.sum_dest(&sources, kind);
-        if dest.exists() {
+        // Whether the name is taken is asked on a thread, so a silent network mount cannot hold the window.
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            let exists = dest.exists();
+            tx.emit(Msg::SumTarget(dest, kind, exists));
+        });
+    }
+
+    pub(in crate::ui::app) fn sum_target(&mut self, dest: PathBuf, kind: Kind, exists: bool, sender: &ComponentSender<Self>) {
+        if exists {
             self.queued = Some(super::Queued::Sum(dest, kind));
             self.ask = Some(Ask::Overwrite);
             self.ask_confirm("Overwrite checksum?", sender.input_sender().clone());
@@ -227,7 +231,7 @@ impl App {
             self.status = "Nothing selected".into();
             return;
         };
-        if path.is_dir() {
+        if self.state.cursor_entry(self.state.active).is_some_and(|entry| entry.is_dir()) {
             self.status = "Encode needs a file".into();
             return;
         }
@@ -345,10 +349,10 @@ fn field_label(text: &str) -> gtk::Label {
     label
 }
 
-fn suggested_link_name(target: &std::path::Path, place: &std::path::Path) -> String {
+// `taken` says whether a name is already used in `place`.
+fn suggested_link_name(target: &std::path::Path, place: &std::path::Path, taken: impl Fn(&str) -> bool) -> String {
     let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "link".into());
-    let path = place.join(&name);
-    if path == target || path.exists() { format!("{name} link") } else { name }
+    if place.join(&name) == target || taken(&name) { format!("{name} link") } else { name }
 }
 
 fn link_story(symbolic: bool, name: &str, place: &str, target: &str) -> String {
@@ -378,6 +382,23 @@ fn link_problem(symbolic: bool, name: &str, place: &str, target_is_file: bool) -
     None
 }
 
+// Runs on a thread. A hard link is refused across disks and for anything but a file.
+fn link_now(symbolic: bool, target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    if symbolic {
+        return std::os::unix::fs::symlink(target, link);
+    }
+    if !target.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link needs a file"));
+    }
+    match (std::fs::symlink_metadata(target), link.parent().and_then(|dir| std::fs::metadata(dir).ok())) {
+        (Ok(file), Some(dir)) if file.dev() != dir.dev() => {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link must stay on the same filesystem"))
+        }
+        (Ok(_), Some(_)) => std::fs::hard_link(target, link),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Target or folder is missing")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{link_problem, link_story, suggested_link_name};
@@ -389,8 +410,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("Videos");
         std::fs::create_dir(&target).unwrap();
-        assert_eq!(suggested_link_name(&target, &dir), "Videos link");
-        assert_eq!(suggested_link_name(&target, &dir.join("other")), "Videos");
+        assert_eq!(suggested_link_name(&target, &dir, |name| dir.join(name).exists()), "Videos link");
+        assert_eq!(suggested_link_name(&target, &dir.join("other"), |name| dir.join("other").join(name).exists()), "Videos");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -412,15 +433,15 @@ mod tests {
         let target = dir.join("note.txt");
         std::fs::write(&target, b"hello").unwrap();
         let symbolic = dir.join("other/note.txt");
-        std::os::unix::fs::symlink(&target, &symbolic).unwrap();
+        super::link_now(true, &target, &symbolic).unwrap();
         assert_eq!(std::fs::read_link(&symbolic).unwrap(), target);
         assert_eq!(std::fs::read(&symbolic).unwrap(), b"hello");
         let hard = dir.join("other/again.txt");
-        std::fs::hard_link(&target, &hard).unwrap();
+        super::link_now(false, &target, &hard).unwrap();
         assert_eq!(std::fs::read(&hard).unwrap(), b"hello");
         let folder = dir.join("folder");
         std::fs::create_dir(&folder).unwrap();
-        assert!(std::fs::hard_link(&folder, dir.join("other/folder")).is_err());
+        assert_eq!(super::link_now(false, &folder, &dir.join("other/folder")).unwrap_err().to_string(), "A hard link needs a file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

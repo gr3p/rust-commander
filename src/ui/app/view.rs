@@ -377,10 +377,10 @@ impl App {
             }
             return;
         }
-        self.start_lister_edit();
+        self.start_lister_edit(sender);
     }
 
-    pub(in crate::ui::app) fn start_lister_edit(&mut self) {
+    pub(in crate::ui::app) fn start_lister_edit(&mut self, sender: &ComponentSender<Self>) {
         let Some(lister) = self.lister.as_ref() else { return };
         if lister.reader.is_memory() {
             self.status = "Cannot edit a file inside an archive".into();
@@ -391,14 +391,59 @@ impl App {
             return;
         }
         let path = lister.reader.path().to_path_buf();
-        let (text, form) = match lister::read_for_edit(&path, self.charset) {
-            Ok(read) => read,
-            Err(err) => {
-                self.status = err;
-                return;
+        self.read_for_edit(path, None, sender);
+    }
+
+    // The file is read on a thread, so a silent network mount cannot hold the window.
+    fn read_for_edit(&mut self, path: PathBuf, pane: Option<usize>, sender: &ComponentSender<Self>) {
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        let charset = self.charset;
+        self.edit_wait = Some(super::EditWait { generation, path: path.clone(), charset, pane });
+        self.paint_wait();
+        let tx = sender.input_sender().clone();
+        std::thread::spawn(move || {
+            tx.emit(Msg::EditRead(generation, lister::read_for_edit(&path, charset)));
+        });
+    }
+
+    // The text arrives. It is used only if the same file is still where Edit was asked for.
+    pub(in crate::ui::app) fn edit_read(&mut self, generation: u64, read: Result<(String, lister::TextForm), String>) {
+        let Some(wait) = self.edit_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        if wait.charset != self.charset {
+            return;
+        }
+        match wait.pane {
+            None => {
+                let fits = self.lister.as_ref().is_some_and(|ui| ui.reader.path() == wait.path && ui.mode == ViewMode::Text && !ui.editing.get());
+                if !fits {
+                    return;
+                }
+                match read {
+                    Ok((text, form)) => self.begin_lister_edit(wait.path, text, form),
+                    Err(err) => self.status = err,
+                }
             }
-        };
-        let lister = self.lister.as_mut().unwrap();
+            Some(pane) => {
+                let fits = !self.shell.editing.get()
+                    && self.state.quick_view
+                    && !self.state.panel_terminal
+                    && self.state.active.other().index() == pane
+                    && self.file_under_cursor().is_some_and(|path| path == wait.path);
+                if !fits {
+                    return;
+                }
+                match read {
+                    Ok((text, form)) => self.begin_pane_edit(wait.path, pane, text, form),
+                    Err(err) => self.note_quick(&err),
+                }
+            }
+        }
+    }
+
+    fn begin_lister_edit(&mut self, path: PathBuf, text: String, form: lister::TextForm) {
+        let Some(lister) = self.lister.as_mut() else { return };
         lister.quiet.set(true);
         lister.view.buffer().set_text(&text);
         lister.quiet.set(false);
@@ -515,17 +560,14 @@ impl App {
             self.note_quick("Edit is for text");
             return;
         };
-        let (text, form) = match lister::read_for_edit(&path, self.charset) {
-            Ok(read) => read,
-            Err(err) => {
-                self.note_quick(&err);
-                return;
-            }
-        };
+        let pane = self.state.active.other().index();
+        self.read_for_edit(path, Some(pane), sender);
+    }
+
+    fn begin_pane_edit(&mut self, path: PathBuf, pane: usize, text: String, form: lister::TextForm) {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_string();
         *self.edit_name.borrow_mut() = name.clone();
         self.shell.window.set_title(Some(&name));
-        let pane = self.state.active.other().index();
         let preview = &self.shell.panes[pane].preview;
         self.edit_quiet.set(true);
         preview.buffer().set_text(&text);
@@ -544,6 +586,8 @@ impl App {
         // set_text leaves the cursor at the end. Editing starts on the first line.
         place_at_start(preview);
         paint_edit(&self.shell.edit_button, true);
+        // A preview load for this file may still be due. The editor already holds the text.
+        self.preview_sent = self.state.preview_gen;
         self.status = "QUICKVIEW: edit".into();
     }
 
@@ -569,10 +613,6 @@ impl App {
         self.state.panel_terminal = false;
         self.state.quick_view = true;
         self.toggle_pane_edit(sender);
-        // The cursor bump starts a preview load. The editor already holds the text.
-        if self.shell.editing.get() {
-            self.preview_sent = self.state.preview_gen;
-        }
     }
 
     pub(in crate::ui::app) fn toggle_quick_view(&mut self, sender: &ComponentSender<Self>) {

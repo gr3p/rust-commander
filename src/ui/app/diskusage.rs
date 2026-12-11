@@ -746,6 +746,10 @@ impl App {
 impl App {
     pub(in crate::ui::app) fn smoke_net(&mut self, step: u32, sender: &ComponentSender<Self>) {
         let Some(mount) = std::env::var_os("RUST_COMMANDER_SMOKE_NETFS").map(PathBuf::from) else { return };
+        if std::env::var("RUST_COMMANDER_SMOKE_NETFS_MODE").is_ok_and(|mode| mode == "ui") {
+            self.smoke_net_ui(step, &mount, sender);
+            return;
+        }
         let hang = std::env::var("RUST_COMMANDER_SMOKE_NETFS_MODE").is_ok_and(|mode| mode == "hang");
         let fail = |why: &str| -> ! {
             eprintln!("SMOKE_NET_FAIL {why}");

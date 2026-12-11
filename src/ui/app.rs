@@ -166,6 +166,20 @@ struct BrowseWait {
     readme: bool,
 }
 
+struct EditWait {
+    generation: u64,
+    path: PathBuf,
+    charset: Charset,
+    // The quick view pane that will edit, or `None` for the F3 window.
+    pane: Option<usize>,
+}
+
+struct DiskWait {
+    generation: u64,
+    // The dialog that was open when asked. Disk info replaces that one, but not one opened since.
+    dialog: Option<gtk::Window>,
+}
+
 struct SettingsUi {
     window: gtk::Window,
     columns: gtk::Label,
@@ -229,6 +243,10 @@ pub struct App {
     lister: Option<ListerUi>,
     lister_wait: bool,
     archive_wait: bool,
+    // A read that Edit or disk info waits for. Its answer is used only while it is the newest and still fits.
+    edit_wait: Option<EditWait>,
+    disk_wait: Option<DiskWait>,
+    read_gen: u64,
     // The archive being read before unpack: its cancel flag and when it began. A late answer for an older
     // generation is dropped.
     list_wait: Option<(Arc<std::sync::atomic::AtomicBool>, Instant)>,
@@ -408,6 +426,9 @@ impl SimpleComponent for App {
             progress: None,
             lister_wait: false,
             archive_wait: false,
+            edit_wait: None,
+            disk_wait: None,
+            read_gen: 0,
             list_wait: None,
             list_gen: 0,
             browse_gen: 0,
@@ -803,7 +824,9 @@ impl App {
                 }
             }
             Msg::Mount(pane, path) => self.goto_mount(pane, path, sender),
-            Msg::DiskInfo(path) => self.show_disk_info(path),
+            Msg::DiskInfo(path) => self.show_disk_info(path, sender),
+            Msg::DiskInfoRead(generation, read) => self.disk_info_read(generation, read),
+            Msg::EditRead(generation, read) => self.edit_read(generation, read),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
             Msg::UsageDisk(serial, used) => self.on_usage_disk(serial, used),
@@ -871,6 +894,8 @@ impl App {
                 link,
             } => self.make_link(symbolic, target, link, sender),
             Msg::SumKind(kind) => self.begin_checksum(kind, sender),
+            Msg::LinkMade(result) => self.link_made(result, sender),
+            Msg::SumTarget(dest, kind, exists) => self.sum_target(dest, kind, exists, sender),
             Msg::EncodePick { decode, codec } => self.begin_encode(decode, codec, sender),
         }
     }
@@ -998,7 +1023,7 @@ impl App {
                     }
                 }
                 Key::h | Key::H => self.toggle_hidden(),
-                Key::i | Key::I => self.show_disk_info(None),
+                Key::i | Key::I => self.show_disk_info(None, sender),
                 Key::u | Key::U => self.toggle_usage(sender),
                 // Ctrl held: U then R turns on follow. R alone does too.
                 Key::r | Key::R => self.toggle_usage_follow(sender),
@@ -1028,7 +1053,7 @@ impl App {
                 Key::d | Key::D => self.toggle_hotlist(sender),
                 Key::e | Key::E if self.lister.is_some() => {
                     if !self.lister_editing() {
-                        self.start_lister_edit();
+                        self.start_lister_edit(sender);
                     }
                 }
                 Key::e | Key::E if self.state.quick_view && !self.shell.editing.get() => {
@@ -1367,7 +1392,7 @@ impl App {
     }
 
     fn paint_wait(&mut self) {
-        row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait);
+        row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some());
     }
 
     fn spawn_load(
