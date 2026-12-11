@@ -143,7 +143,7 @@ pub fn format_listed(path: &Path, listed: &Listed) -> String {
             out.push_str(&format!("{:>14}  {}\n", "<DIR>", member.name));
         } else {
             files += 1;
-            total += member.size;
+            total = total.saturating_add(member.size);
             out.push_str(&format!("{:>14}  {}\n", member.size, member.name));
         }
     }
@@ -1789,7 +1789,7 @@ pub fn extract_seven(
         return Err(Fail::NeedPassword);
     }
     let chosen: Vec<&Member> = listed.members.iter().filter(|member| names.is_none_or(|set| set.contains(&member.name))).collect();
-    let total = chosen.iter().filter(|member| !member.dir).map(|member| member.size).sum();
+    let total = chosen.iter().filter(|member| !member.dir).map(|member| member.size).fold(0u64, u64::saturating_add);
     let file_total = chosen.iter().filter(|member| !member.dir).count() as u64;
     ensure_room(dest, total)?;
     let mut written = 0u64;
