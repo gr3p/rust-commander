@@ -1,19 +1,19 @@
 Package: rust-commander
 Architecture: amd64
-Version: 0.2.150-1
+Version: 0.2.165-1
 Priority: optional
 Section: utils
 Maintainer: Marcus Wallén <sysopt@protonmail.com>
-Installed-Size: 11285
+Installed-Size: 11425
 Depends: libc6 (>= 2.43), libcairo2 (>= 1.2.4), libgcc-s1 (>= 4.2), libglib2.0-0t64 (>= 2.54.0), libgraphene-1.0-0 (>= 1.5.4), libgtk-4-1 (>= 4.9.2), libpango-1.0-0 (>= 1.44.3), libstdc++6 (>= 5.2), libvte-2.91-gtk4-0 (>= 0.49.92), hicolor-icon-theme
 Recommends: libasound2t64 | libasound2, libopus0
 Suggests: p7zip-full
-Filename: pool/main/r/rust-commander/rust-commander_0.2.150-1_amd64.deb
-Size: 4010210
-MD5sum: d89816d0fc7c34ec7bbd82833ca7c097
-SHA1: 855d75ae5bb258ac719feda51e27b41fd55a313f
-SHA256: 31adee701bbb53d9137f842ff3b4a938f9d54f7e00da4cbab4357232d28d3232
-SHA512: d45e47bf5053b624d2f478a23205fe79c820463fc7d17884f5b799a27ab5220fbdf92ecda4ffe28b822c64d0959d90368926b068017337eaad127b46badf7bb9
+Filename: pool/main/r/rust-commander/rust-commander_0.2.165-1_amd64.deb
+Size: 4054742
+MD5sum: efab3de7e34a1fd1702c0e4634bc8846
+SHA1: 2cc9de449d1edc8e28b39e13670360e4986e23cb
+SHA256: 3a3b2e28f69d76c3018e68dc9bd7829662d2bab859892075879010ad15351eb1
+SHA512: 99e5555478db98b05fd306e55d11b995efd79698461a5d1b7c556740391ee9b00946d003eb9235368e175ef9b3d939c098bce4e8fffc8193672a08f573018ffc
 Homepage: https://github.com/gr3p/rust-commander
 Description: dual-pane file manager
  Rust Commander copies and moves files, views and edits text, shows images,
