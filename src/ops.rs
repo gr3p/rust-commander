@@ -59,7 +59,8 @@ pub fn transfer(
     // Search hits can share a name. Two sources on one target would overwrite the first after it moved.
     let mut targets = BTreeSet::new();
     if let Some((_, dest)) = items.iter().find(|(_, dest)| !targets.insert(dest)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("two items would both become {}", dest.display())));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            format!("Two items would have the same destination: {}. Rename one or transfer them separately.", dest.display())));
     }
     let total = if kind == Kind::Sync {
         items.len() as u64
@@ -81,7 +82,7 @@ pub fn transfer(
         if inside(src, dest) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "target is inside the source",
+                format!("{} is inside {}. Choose a destination outside the source folder.", dest.display(), src.display()),
             ));
         }
         match one(src, dest, kind, &mut policy, cancel, pause, &mut done, total, progress, conflict, true) {
@@ -98,7 +99,7 @@ pub fn transfer(
                     files: done,
                 });
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(io::Error::new(err.kind(), format!("{} → {}: {err}", src.display(), dest.display()))),
         }
     }
     Ok(Report {
@@ -649,8 +650,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn check_name(name: &str) -> io::Result<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad file name"));
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter a name other than “.” or “..”."));
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Enter a name without a path. Remove any / or \\ characters."));
     }
     Ok(())
 }
@@ -1528,6 +1532,18 @@ mod shred_tests {
             };
             assert!(!report.cancelled && !tree.exists());
         }
+    }
+
+    #[test]
+    fn failed_transfer_identifies_both_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("gone");
+        let dest = dir.path().join("destination");
+        let off = AtomicBool::new(false);
+        let err = transfer(&[(src.clone(), dest.clone())], Kind::Copy, &off, &off, &mut |_| {}, &mut |_, _| Choice::Overwrite).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains(&src.display().to_string()));
+        assert!(err.to_string().contains(&dest.display().to_string()));
     }
 
     #[test]

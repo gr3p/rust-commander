@@ -15,13 +15,13 @@ use crate::ui::msg::Msg;
 impl App {
     pub(in crate::ui::app) fn show_properties(&mut self, sender: &ComponentSender<Self>) {
         let Some(path) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to see its properties.".into();
             return;
         };
         let facts = match props::read(&path) {
             Ok(facts) => facts,
             Err(err) => {
-                self.status = err.to_string();
+                self.status = format!("Couldn’t read properties for {}: {err}", path.display());
                 return;
             }
         };
@@ -92,7 +92,7 @@ impl App {
                 return;
             }
             let Some(mode) = props::parse_mode(&octal.text()) else {
-                error_ok.set_text("Octal needs 3 or 4 digits from 0 to 7");
+                error_ok.set_text("Enter permissions as 3 or 4 octal digits (0–7), for example 644 or 0755.");
                 error_ok.set_visible(true);
                 return;
             };
@@ -238,13 +238,20 @@ fn folder_size_row(grid: &gtk::Grid, row: &mut i32, path: &std::path::Path) -> A
                 if !cancel_ui.load(Ordering::Relaxed) {
                     match counted {
                         Ok(bytes) => result_ui.set_text(&rust_commander::sizes::folder_size_text(bytes)),
-                        Err(err) => result_ui.set_text(&err.to_string()),
+                        Err(err) => result_ui.set_text(&format!("Couldn’t calculate folder size: {err}")),
                     }
                 }
                 gtk::glib::ControlFlow::Break
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                crate::ui::row::set_dot_spin(&spinner_ui, false);
+                button_ui.set_sensitive(true);
+                if !cancel_ui.load(Ordering::Relaxed) {
+                    result_ui.set_text("Folder size calculation stopped unexpectedly. Try again.");
+                }
+                gtk::glib::ControlFlow::Break
+            }
         });
     });
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);

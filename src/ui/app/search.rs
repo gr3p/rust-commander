@@ -135,6 +135,10 @@ impl App {
         content.append(&actions);
 
         let status = gtk::Label::new(Some("Ready"));
+        status.set_wrap(true);
+        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        status.set_max_width_chars(85);
+        status.set_selectable(true);
         status.set_xalign(0.0);
         status.set_hexpand(true);
         let wait = crate::ui::row::dot_spin();
@@ -272,38 +276,46 @@ impl App {
         let min_size = match parse_u64(&ui.min_size.text()) {
             Ok(value) => value,
             Err(()) => {
-                ui.status.set_text("Min size is a number of bytes");
+                ui.status.set_text("Enter the minimum size in bytes, for example 1024.");
                 return;
             }
         };
         let max_size = match parse_u64(&ui.max_size.text()) {
             Ok(value) => value,
             Err(()) => {
-                ui.status.set_text("Max size is a number of bytes");
+                ui.status.set_text("Enter the maximum size in bytes, for example 1048576.");
                 return;
             }
         };
         let min_mtime = match parse_day(&ui.min_date.text(), false) {
             Ok(value) => value,
             Err(()) => {
-                ui.status.set_text("From is YYYY-MM-DD");
+                ui.status.set_text("Enter a valid start date in YYYY-MM-DD format, for example 2026-01-31.");
                 return;
             }
         };
         let max_mtime = match parse_day(&ui.max_date.text(), true) {
             Ok(value) => value,
             Err(()) => {
-                ui.status.set_text("To is YYYY-MM-DD");
+                ui.status.set_text("Enter a valid end date in YYYY-MM-DD format, for example 2026-12-31.");
                 return;
             }
         };
+        if min_size.zip(max_size).is_some_and(|(min, max)| min > max) {
+            ui.status.set_text("The minimum size can’t be larger than the maximum size.");
+            return;
+        }
+        if min_mtime.zip(max_mtime).is_some_and(|(from, to)| from > to) {
+            ui.status.set_text("The start date can’t be later than the end date.");
+            return;
+        }
         let duplicates = ui.duplicates.is_active();
         if query.is_empty() && text.is_empty() && !duplicates && min_size.is_none() && max_size.is_none() && min_mtime.is_none() && max_mtime.is_none() {
             ui.status.set_text("Enter a name, text, size, date, or duplicates");
             return;
         }
-        if !root.is_absolute() || !root.is_dir() {
-            ui.status.set_text("Choose an existing absolute folder");
+        if !root.is_absolute() {
+            ui.status.set_text("Enter the full folder path, starting with /.");
             return;
         }
         if let Some(stop) = ui.stop.take() {
@@ -366,7 +378,7 @@ impl App {
                 ui.feed.set_sensitive(!ui.results.is_empty());
                 ui.status.set_text(&format!("Searching... {} results", ui.results.len()));
             }
-            Event::Finished { errors, cancelled } => {
+            Event::Finished { errors, first_error, cancelled } => {
                 ui.stop = None;
                 crate::ui::row::set_dot_spin(&ui.wait, false);
                 ui.start.set_sensitive(true);
@@ -375,10 +387,16 @@ impl App {
                     "Cancelled"
                 } else if ui.results.len() >= search::MAX_RESULTS {
                     "Stopped at the limit"
+                } else if errors > 0 {
+                    "Search incomplete"
                 } else {
                     "Done"
                 };
-                let skipped = if errors == 0 { String::new() } else { format!(", {errors} unreadable") };
+                let skipped = match first_error {
+                    Some(reason) if errors == 1 => format!(". Couldn’t read {reason}"),
+                    Some(reason) => format!(". {errors} read errors. First: {reason}"),
+                    None => String::new(),
+                };
                 ui.status.set_text(&format!("{status}: {} results{skipped}", ui.results.len()));
             }
         }
@@ -467,7 +485,7 @@ fn parse_u64(text: &gtk::glib::GString) -> Result<Option<u64>, ()> {
     text.parse().map(Some).map_err(|_| ())
 }
 
-fn parse_day(text: &gtk::glib::GString, end: bool) -> Result<Option<i64>, ()> {
+fn parse_day(text: &str, end: bool) -> Result<Option<i64>, ()> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -476,7 +494,7 @@ fn parse_day(text: &gtk::glib::GString, end: bool) -> Result<Option<i64>, ()> {
     let year: i32 = parts.next().and_then(|part| part.parse().ok()).ok_or(())?;
     let month: i32 = parts.next().and_then(|part| part.parse().ok()).ok_or(())?;
     let day: i32 = parts.next().and_then(|part| part.parse().ok()).ok_or(())?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return Err(());
     }
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -490,7 +508,17 @@ fn parse_day(text: &gtk::glib::GString, end: bool) -> Result<Option<i64>, ()> {
         tm.tm_sec = 59;
     }
     let secs = unsafe { libc::mktime(&mut tm) };
-    if secs < 0 { Err(()) } else { Ok(Some(secs)) }
+    if secs < 0 || (tm.tm_year, tm.tm_mon, tm.tm_mday) != (year - 1900, month - 1, day) {
+        return Err(());
+    }
+    Ok(Some(secs))
+}
+
+#[test]
+fn search_rejects_dates_that_roll_into_another_month() {
+    assert!(parse_day("2024-02-29", false).unwrap() < parse_day("2024-02-29", true).unwrap());
+    assert!(parse_day("2025-02-29", true).is_err());
+    assert!(parse_day("2026-04-31", false).is_err());
 }
 
 fn labeled_row(label: &str, field: &gtk::Entry) -> gtk::Box {

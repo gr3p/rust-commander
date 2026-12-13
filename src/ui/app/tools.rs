@@ -14,7 +14,7 @@ use crate::ui::msg::Msg;
 impl App {
     pub(in crate::ui::app) fn ask_link(&mut self, sender: &ComponentSender<Self>) {
         let Some(target) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select the file or folder the link should point to.".into();
             return;
         };
         let place = self.state.tab(self.state.active.other()).path.clone();
@@ -117,7 +117,8 @@ impl App {
         self.close_dialog();
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            let made = link_now(symbolic, &PathBuf::from(target), &PathBuf::from(link)).map_err(|err| err.to_string());
+            let made = link_now(symbolic, target.as_ref(), link.as_ref())
+                .map_err(|err| format!("Couldn’t create link “{link}” to “{target}”: {err}"));
             tx.emit(Msg::LinkMade(made));
         });
     }
@@ -135,7 +136,7 @@ impl App {
     pub(in crate::ui::app) fn ask_checksum(&mut self, sender: &ComponentSender<Self>) {
         let sources = self.state.selected_paths(self.state.active);
         if sources.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select files or folders to include in the checksum list.".into();
             return;
         }
         self.close_dialog();
@@ -211,7 +212,7 @@ impl App {
     pub(in crate::ui::app) fn ask_shred(&mut self, sender: &ComponentSender<Self>) {
         let paths = self.state.selected_paths(self.state.active);
         if paths.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select the files you want to delete securely.".into();
             return;
         }
         let what = match paths.as_slice() {
@@ -228,11 +229,11 @@ impl App {
 
     pub(in crate::ui::app) fn ask_encode(&mut self, sender: &ComponentSender<Self>) {
         let Some(path) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file to encode or decode.".into();
             return;
         };
         if self.state.cursor_entry(self.state.active).is_some_and(|entry| entry.is_dir()) {
-            self.status = "Encode needs a file".into();
+            self.status = "Select a file instead of a folder to encode or decode.".into();
             return;
         }
         self.close_dialog();
@@ -279,7 +280,10 @@ impl App {
             2 => Codec::Mime,
             _ => Codec::Base64,
         };
-        let Some(source) = self.cursor_path() else { return };
+        let Some(source) = self.cursor_path() else {
+            self.status = "The selected file is no longer available. Refresh with F2 and try again.".into();
+            return;
+        };
         let other = self.state.tab(self.state.active.other()).path.clone();
         if decode {
             self.spawn_decode(source, other, sender);
@@ -293,7 +297,7 @@ impl App {
     pub(in crate::ui::app) fn start_test(&mut self, sender: &ComponentSender<Self>) {
         // A running unpack owns `pending`.
         if self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = super::jobs::BUSY.into();
             return;
         }
         let path = if let Some(file) = self.state.tab(self.state.active).packed.as_ref().map(|packed| packed.file.clone()) {
@@ -301,11 +305,11 @@ impl App {
         } else if let Some(path) = self.cursor_path() {
             path
         } else {
-            self.status = "Not an archive".into();
+            self.status = "Select an archive to test first.".into();
             return;
         };
         if !rust_commander::archive::is_testable(&path) {
-            self.status = "Not an archive".into();
+            self.status = format!("Can’t test {}. Select a supported archive.", path.display());
             return;
         };
         self.pending = Some(super::PendingUnpack {
@@ -387,16 +391,14 @@ fn link_now(symbolic: bool, target: &std::path::Path, link: &std::path::Path) ->
     if symbolic {
         return std::os::unix::fs::symlink(target, link);
     }
-    if !target.is_file() {
+    if !std::fs::metadata(target)?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link needs a file"));
     }
-    match (std::fs::symlink_metadata(target), link.parent().and_then(|dir| std::fs::metadata(dir).ok())) {
-        (Ok(file), Some(dir)) if file.dev() != dir.dev() => {
-            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link must stay on the same filesystem"))
-        }
-        (Ok(_), Some(_)) => std::fs::hard_link(target, link),
-        _ => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Target or folder is missing")),
+    let parent = link.parent().ok_or_else(|| std::io::Error::other("Choose a folder for the link."))?;
+    if std::fs::symlink_metadata(target)?.dev() != std::fs::metadata(parent)?.dev() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "A hard link must stay on the same filesystem"));
     }
+    std::fs::hard_link(target, link)
 }
 
 #[cfg(test)]

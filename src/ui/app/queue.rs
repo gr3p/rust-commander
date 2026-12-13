@@ -81,7 +81,7 @@ impl App {
         }
         let result = match job.done_rx.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Disconnected) => Err("stopped".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(jobs::STOPPED.into()),
             Err(mpsc::TryRecvError::Empty) => return,
         };
         let title = queue.running.take().map(|(title, _)| title).unwrap_or_default();
@@ -93,9 +93,9 @@ impl App {
                 // The rest waits, so a failure is seen before more files are touched.
                 queue.pause.store(true, Ordering::Relaxed);
                 queue.pause_button.set_label("Start");
-                queue.label.set_text(&format!("Failed: {}", jobs::first_line(&err)));
+                queue.label.set_text(&format!("Queue paused: {title}\n{err}\nStart continues with the remaining jobs."));
                 rust_commander::log::error(&format!("queue {title}: {err}"));
-                self.status = jobs::first_line(&err);
+                self.status = format!("Queue paused: {}", jobs::first_line(&err));
             }
         }
         self.refresh_both(sender);
@@ -170,7 +170,7 @@ impl App {
         let paused = queue.pause.load(Ordering::Relaxed);
         if queue.running.is_none() && !paused {
             if let Some(task) = queue.tasks.pop_front() {
-                let (job, pipes) = jobs::new_job(Work::Transfer);
+                let (job, pipes) = jobs::new_job(Work::Transfer(task.kind));
                 jobs::run_transfer(task.items, task.kind, Arc::clone(&queue.pause), pipes);
                 queue.running = Some((task.title, job));
                 queue.bar.set_fraction(0.0);
@@ -209,7 +209,9 @@ fn queue_window(parent: &gtk::Window, tx: relm4::Sender<Msg>) -> QueueUi {
     column.set_margin_all(12);
     let label = gtk::Label::new(None);
     label.set_xalign(0.0);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_max_width_chars(80);
     let bar = gtk::ProgressBar::new();
     bar.add_css_class("job");
     let list = gtk::ListBox::new();

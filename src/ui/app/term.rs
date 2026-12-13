@@ -349,6 +349,7 @@ impl App {
 fn spawn_shell(term: &Terminal, cwd: &Path, id: u64, tx: relm4::Sender<Msg>, pid_slot: Rc<Cell<Option<i32>>>) {
     let shell = super::shell_bin();
     let cwd = cwd.to_string_lossy().into_owned();
+    let failure = format!("Couldn’t start the terminal in {cwd}");
     let env_owned: Vec<String> = std::env::vars().map(|(key, value)| format!("{key}={value}")).collect();
     let envv: Vec<&str> = env_owned.iter().map(|line| line.as_str()).collect();
     term.spawn_async(
@@ -363,8 +364,10 @@ fn spawn_shell(term: &Terminal, cwd: &Path, id: u64, tx: relm4::Sender<Msg>, pid
         move |result| match result {
             Ok(pid) => pid_slot.set(Some(pid.0)),
             Err(err) => {
-                rust_commander::log::info(&format!("panel terminal {id}: {err}"));
+                let message = format!("{failure}: {err}");
+                rust_commander::log::error(&message);
                 tx.emit(Msg::ShellExited(id));
+                tx.emit(Msg::Status(message));
             }
         },
     );

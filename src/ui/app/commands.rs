@@ -65,7 +65,7 @@ impl App {
     pub(in crate::ui::app) fn copy_selected_paths(&mut self) {
         let paths = self.state.selected_paths(self.state.active);
         if paths.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to copy its path.".into();
             return;
         }
         let text = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
@@ -91,7 +91,10 @@ impl App {
     }
 
     fn write_clipboard(&mut self, text: &str, status: &str) {
-        let Some(display) = gtk::gdk::Display::default() else { return };
+        let Some(display) = gtk::gdk::Display::default() else {
+            self.status = "Couldn’t copy text. The desktop clipboard is unavailable.".into();
+            return;
+        };
         display.clipboard().set_text(text);
         self.status = status.into();
     }
@@ -355,7 +358,7 @@ impl App {
             return;
         }
         let Some(src) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to copy.".into();
             return;
         };
         let title = format!("Copy {} to", super::describe(std::slice::from_ref(&src)));
@@ -369,7 +372,7 @@ impl App {
             return;
         }
         let Some(src) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to move.".into();
             return;
         };
         let title = format!("Move {} to", super::describe(std::slice::from_ref(&src)));
@@ -383,11 +386,11 @@ impl App {
             return;
         }
         let Some(path) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to add to the archive.".into();
             return;
         };
         if self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = super::jobs::BUSY.into();
             return;
         }
         let marked = self.state.selected_paths(self.state.active);
@@ -401,7 +404,7 @@ impl App {
             return;
         }
         let Some(src) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to move to the trash.".into();
             return;
         };
         let name = src.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -413,7 +416,7 @@ impl App {
 
     fn copy_cursor_path(&mut self) {
         let Some(path) = self.cursor_path() else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to copy its path.".into();
             return;
         };
         self.write_clipboard(&path.display().to_string(), "Path copied");
@@ -426,7 +429,7 @@ impl App {
             .filter(|entry| entry.name.as_ref() != "..")
             .map(|entry| entry.name.to_string())
         else {
-            self.status = "Nothing selected".into();
+            self.status = "Select a file or folder to copy its name.".into();
             return;
         };
         self.write_clipboard(&name, "Name copied");

@@ -387,7 +387,7 @@ impl App {
             return;
         }
         if lister.mode != ViewMode::Text {
-            self.status = "Edit is for text".into();
+            self.status = "Switch to text view before editing.".into();
             return;
         }
         let path = lister.reader.path().to_path_buf();
@@ -403,7 +403,8 @@ impl App {
         self.paint_wait();
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            tx.emit(Msg::EditRead(generation, lister::read_for_edit(&path, charset)));
+            let read = lister::read_for_edit(&path, charset).map_err(|err| format!("Can’t edit {}: {err}", path.display()));
+            tx.emit(Msg::EditRead(generation, read));
         });
     }
 
@@ -422,7 +423,11 @@ impl App {
                 }
                 match read {
                     Ok((text, form)) => self.begin_lister_edit(wait.path, text, form),
-                    Err(err) => self.status = err,
+                    Err(err) => {
+                        gtk::AlertDialog::builder().message("Can’t start editing").detail(&err).build()
+                            .show(self.lister.as_ref().map(|ui| &ui.window));
+                        self.status = err;
+                    }
                 }
             }
             Some(pane) => {
@@ -483,7 +488,10 @@ impl App {
                 lister.window.set_title(Some(&path.display().to_string()));
                 self.status = "VIEW: SAVED".into();
             }
-            Err(err) => self.status = err.to_string(),
+            Err(err) => {
+                self.status = format!("Couldn’t save {}: {err}", path.display());
+                gtk::AlertDialog::builder().message("Changes not saved").detail(&self.status).build().show(Some(&lister.window));
+            }
         }
     }
 
@@ -553,11 +561,11 @@ impl App {
             return;
         }
         if !self.state.quick_view || self.cursor_is_image() || self.file_under_cursor().is_some_and(|path| rust_commander::archive::is_archive(&path)) {
-            self.note_quick("Edit is for text");
+            self.note_quick("Open a text file in Quick View before editing.");
             return;
         }
         let Some(path) = self.file_under_cursor() else {
-            self.note_quick("Edit is for text");
+            self.note_quick("Select a text file to edit.");
             return;
         };
         let pane = self.state.active.other().index();
@@ -604,7 +612,7 @@ impl App {
 
     pub(in crate::ui::app) fn edit_quick_file(&mut self, sender: &ComponentSender<Self>) {
         if self.cursor_is_image() || self.file_under_cursor().is_none() {
-            self.note_quick("Edit is for text");
+            self.note_quick("Select a text file to edit.");
             return;
         }
         if self.shell.editing.get() && !self.leave_quick_edit(sender) {
@@ -731,7 +739,7 @@ impl App {
                 self.shell.window.set_title(Some(&self.edit_name.borrow()));
                 self.status = "QUICKVIEW: SAVED".into();
             }
-            Err(err) => self.note_quick(&err.to_string()),
+            Err(err) => self.note_quick(&format!("Changes not saved to {}: {err}", edit.path.display())),
         }
     }
 
@@ -771,9 +779,9 @@ impl App {
         let generation = self.lister_draw;
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            if let Ok(text) = lister::render_reader(&mut reader, mode, charset) {
-                tx.emit(Msg::ListerText { generation, text });
-            }
+            let text = lister::render_reader(&mut reader, mode, charset)
+                .unwrap_or_else(|err| format!("Couldn’t read {}: {err}", reader.path().display()));
+            tx.emit(Msg::ListerText { generation, text });
         });
     }
 
@@ -926,10 +934,7 @@ impl App {
             } else if rust_commander::archive::is_archive(&path) {
                 rust_commander::archive::contents(&path)
             } else {
-                match lister::Reader::open(&path) {
-                    Ok(mut reader) => lister::render_reader(&mut reader, ViewMode::Text, charset).unwrap_or_else(|err| err.to_string()),
-                    Err(err) => err.to_string(),
-                }
+                read_lister(&path, charset).map(|(_, text)| text).unwrap_or_else(|err| err)
             };
             if live.load(Ordering::Relaxed) == generation {
                 tx.emit(Msg::Preview { generation, body: PreviewBody::Text(text) });
@@ -1006,7 +1011,7 @@ impl App {
         let (bytes, truncated) = match read {
             Ok(read) => read,
             Err(err) => {
-                self.status = err;
+                self.status = format!("Couldn’t read “{name}” from the archive: {err}");
                 return;
             }
         };
@@ -1137,16 +1142,19 @@ impl App {
         let (width, height, pixels) = match image {
             Ok(image) => image,
             Err(err) => {
-                self.status = err;
+                self.status = format!("Couldn’t copy the image: {err}");
                 return;
             }
         };
         let stride = width as usize * 4;
         if height == 0 || stride == 0 || pixels.len() < stride * height as usize {
-            self.status = "Could not copy image".into();
+            self.status = "Couldn’t copy the image. The pixel data is incomplete.".into();
             return;
         }
-        let Some(display) = gtk::gdk::Display::default() else { return };
+        let Some(display) = gtk::gdk::Display::default() else {
+            self.status = "Couldn’t copy the image. The desktop clipboard is unavailable.".into();
+            return;
+        };
         let bytes = gtk::glib::Bytes::from(&pixels);
         let texture = gtk::gdk::MemoryTexture::new(width as i32, height as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, stride);
         display.clipboard().set_texture(&texture);
@@ -1233,9 +1241,8 @@ impl App {
 }
 
 pub(in crate::ui::app) fn read_lister(path: &Path, charset: Charset) -> Result<(lister::Reader, String), String> {
-    let cannot = || format!("Cannot open {}", path.display());
-    let mut reader = lister::Reader::open(path).map_err(|_| cannot())?;
-    let text = lister::render_reader(&mut reader, ViewMode::Text, charset).map_err(|_| cannot())?;
+    let mut reader = lister::Reader::open(path).map_err(|err| format!("Couldn’t open {}: {err}", path.display()))?;
+    let text = lister::render_reader(&mut reader, ViewMode::Text, charset).map_err(|err| format!("Couldn’t read {}: {err}", path.display()))?;
     Ok((reader, text))
 }
 

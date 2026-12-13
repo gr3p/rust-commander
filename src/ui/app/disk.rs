@@ -20,7 +20,8 @@ impl App {
         self.paint_wait();
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            tx.emit(Msg::DiskInfoRead(generation, places::disk_info(&dir).map_err(|err| err.to_string())));
+            let info = places::disk_info(&dir).map_err(|err| format!("Couldn’t read disk information for {}: {err}", dir.display()));
+            tx.emit(Msg::DiskInfoRead(generation, info));
         });
     }
 
@@ -33,7 +34,7 @@ impl App {
         let info = match read {
             Ok(info) => info,
             Err(err) => {
-                self.status = format!("Disk info: {err}");
+                self.status = err;
                 return;
             }
         };

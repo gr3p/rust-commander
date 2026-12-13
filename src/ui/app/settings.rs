@@ -50,6 +50,26 @@ impl ColumnPlan {
 }
 
 impl App {
+    pub(super) fn save_settings(&self) {
+        match config::save(&self.cfg) {
+            Ok(()) => self.config_save_failed.set(false),
+            Err(err) => {
+                let reason = format!("Couldn’t save {}: {err}", config::config_path().display());
+                rust_commander::log::error(&reason);
+                self.tx.emit(Msg::Status(reason.clone()));
+                // Sliders and column drags may try to save repeatedly.
+                if !self.config_save_failed.replace(true) {
+                    let parent = self.settings.as_ref().map(|ui| &ui.window).unwrap_or(&self.shell.window);
+                    gtk::AlertDialog::builder()
+                        .message("Settings weren’t saved")
+                        .detail(format!("{reason}\n\nChanges are still active in this window. Check folder permissions and free space before closing."))
+                        .build()
+                        .show(Some(parent));
+                }
+            }
+        }
+    }
+
     // The theme palette is the base. Whatever the user set in F12 comes after it and wins.
     pub(in crate::ui::app) fn apply_css(&self, palette: &Palette) {
         let image = self.background_path();
@@ -305,7 +325,7 @@ impl App {
         let turned_off = self.cfg.auto_columns;
         self.cfg.auto_columns = false;
         self.cfg.column_widths = widths.clone();
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         if widths.len() == 5 {
             let fixed = [widths[0], widths[1], widths[2], widths[3], widths[4]];
             if turned_off {
@@ -644,7 +664,7 @@ impl App {
             return;
         }
         self.cfg.pack_format = name.into();
-        let _ = config::save(&self.cfg);
+        self.save_settings();
     }
 
     pub(in crate::ui::app) fn set_editor(&mut self, id: String) {
@@ -653,7 +673,7 @@ impl App {
         }
         if self.cfg.editor != id {
             self.cfg.editor = id;
-            let _ = config::save(&self.cfg);
+            self.save_settings();
         }
         self.paint_editor();
     }
@@ -668,9 +688,14 @@ impl App {
         let before = theme::active_name(&self.cfg.theme, &config::active_theme_path());
         if self.cfg.theme != name {
             self.cfg.theme = name.clone();
-            let _ = config::save(&self.cfg);
+            self.save_settings();
         }
-        let _ = std::fs::write(config::active_theme_path(), format!("{name}\n"));
+        let path = config::active_theme_path();
+        if let Err(err) = std::fs::write(&path, format!("{name}\n")) {
+            let msg = format!("Couldn’t update the active theme in {}: {err}", path.display());
+            rust_commander::log::error(&msg);
+            self.tx.emit(Msg::Status(msg));
+        }
         self.restyle();
         self.paint_theme();
         self.paint_colors();
@@ -734,7 +759,7 @@ impl App {
     pub(in crate::ui::app) fn set_icon_pack(&mut self, id: String) {
         if self.cfg.icon_pack != id {
             self.cfg.icon_pack = id;
-            let _ = config::save(&self.cfg);
+            self.save_settings();
         }
         crate::ui::shell::repaint_drives(&self.shell.drives, &self.cfg.icon_pack);
         self.touch_both();
@@ -783,21 +808,21 @@ impl App {
             self.cfg.column_widths.clear();
         }
         self.relayout_columns();
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.paint_settings_switch();
     }
 
     pub(in crate::ui::app) fn toggle_hidden(&mut self) {
         self.state.show_hidden = !self.state.show_hidden;
         self.cfg.show_hidden = self.state.show_hidden;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.touch_both();
         self.paint_settings_switch();
     }
 
     pub(in crate::ui::app) fn toggle_file_icons(&mut self) {
         self.cfg.file_icons = !self.cfg.file_icons;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.touch_both();
         self.paint_settings_switch();
     }
@@ -805,7 +830,7 @@ impl App {
     pub(in crate::ui::app) fn toggle_syntax(&mut self) {
         self.cfg.syntax_highlight = !self.cfg.syntax_highlight;
         self.syntax_on.set(self.cfg.syntax_highlight);
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.status = if self.cfg.syntax_highlight { "Syntax on".into() } else { "Syntax off".into() };
         self.paint_settings_switch();
         if let Some(edit) = &self.quick_edit {
@@ -819,14 +844,14 @@ impl App {
 
     pub(in crate::ui::app) fn toggle_command_bar(&mut self) {
         self.cfg.command_bar = !self.cfg.command_bar;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.shell.mode_bar.set_visible(self.cfg.command_bar);
         self.paint_settings_switch();
     }
 
     pub(in crate::ui::app) fn toggle_mode_buttons(&mut self) {
         self.cfg.mode_buttons = !self.cfg.mode_buttons;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         if let Some(ui) = &self.image {
             ui.bar.set_visible(self.cfg.mode_buttons);
         }
@@ -839,13 +864,13 @@ impl App {
     pub(in crate::ui::app) fn toggle_flash_feedback(&mut self) {
         self.cfg.flash_feedback = !self.cfg.flash_feedback;
         crate::ui::shell::set_flash_enabled(self.cfg.flash_feedback);
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.paint_settings_switch();
     }
 
     pub(in crate::ui::app) fn toggle_background_stretch(&mut self) {
         self.cfg.background_stretch = !self.cfg.background_stretch;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
         self.paint_settings_switch();
     }
@@ -932,7 +957,7 @@ impl App {
         if let Some(ui) = &self.settings {
             ui.strength.set_value(100.0);
         }
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
         self.paint_settings_switch();
     }
@@ -945,7 +970,7 @@ impl App {
                 ui.strength.set_value(70.0);
             }
         }
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
         self.paint_settings_switch();
     }
@@ -997,7 +1022,7 @@ impl App {
             return;
         }
         self.cfg.blink_speed = speed;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         crate::ui::shell::set_blink_speed(speed);
     }
 
@@ -1007,19 +1032,19 @@ impl App {
             return;
         }
         self.cfg.blink_count = count;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         crate::ui::shell::set_blink_count(count);
     }
 
     fn colors_changed(&self) {
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
         self.paint_colors();
     }
 
     pub(in crate::ui::app) fn toggle_cursor_frame(&mut self) {
         self.cfg.cursor_frame = !self.cfg.cursor_frame;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
         self.paint_settings_switch();
     }
@@ -1030,7 +1055,7 @@ impl App {
             return;
         }
         self.cfg.cursor_alpha = alpha;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
     }
 
@@ -1040,7 +1065,7 @@ impl App {
             return;
         }
         self.cfg.background_alpha = alpha;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.restyle();
     }
 }

@@ -243,9 +243,13 @@ pub fn active_theme_path() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    let cfg = load_from(&config_path());
+    load_with_notice().0
+}
+
+pub fn load_with_notice() -> (Config, Option<String>) {
+    let (cfg, notice) = read_config(&config_path());
     *base() = Some(cfg.clone());
-    cfg
+    (cfg, notice)
 }
 
 // What this process last read or wrote. Several windows can run, each with its own copy.
@@ -256,8 +260,19 @@ fn base() -> MutexGuard<'static, Option<Config>> {
 }
 
 // Strict, so a file that is half edited by hand is not merged in.
-fn read_strict(path: &Path) -> Option<Config> {
-    toml::from_str(&fs::read_to_string(path).ok()?).ok()
+fn read_strict(path: &Path) -> io::Result<Option<Config>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    match toml::from_str(&text) {
+        Ok(cfg) => Ok(Some(cfg)),
+        // Only replace damaged settings if the exact original was backed up at startup.
+        Err(_) if fs::read_to_string(path.with_extension("toml.bad")).is_ok_and(|backup| backup == text) => Ok(None),
+        Err(_) => Err(io::Error::new(io::ErrorKind::InvalidData,
+            "The settings file is invalid and has no matching backup. Fix it or move it aside before saving.")),
+    }
 }
 
 // Keys this window changed win. The rest keep what another window saved meanwhile.
@@ -275,42 +290,60 @@ fn merge(base: &Config, ours: &Config, disk: &Config) -> Config {
 }
 
 /// Takes the bookmarks from disk, so an edit here does not drop one another window added.
-pub fn reload_bookmarks(cfg: &mut Config) {
-    let Some(disk) = read_strict(&config_path()) else { return };
+pub fn reload_bookmarks(cfg: &mut Config) -> io::Result<()> {
+    let Some(disk) = read_strict(&config_path())? else { return Ok(()) };
     let mut base = base();
     // Unsaved edits here stay.
     if let Some(old) = base.as_mut().filter(|old| old.bookmarks == cfg.bookmarks) {
         old.bookmarks = disk.bookmarks.clone();
         cfg.bookmarks = disk.bookmarks;
     }
+    Ok(())
 }
 
 pub fn load_from(path: &Path) -> Config {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Config::default();
+    read_config(path).0
+}
+
+fn read_config(path: &Path) -> (Config, Option<String>) {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return (Config::default(), None),
+        Err(err) => {
+            let msg = format!("Couldn’t read {}: {err}. Using default settings.", path.display());
+            crate::log::error(&msg);
+            return (Config::default(), Some(msg));
+        }
     };
-    let err = match toml::from_str(&text) {
-        Ok(cfg) => return cfg,
-        Err(err) => err,
-    };
+    if let Ok(cfg) = toml::from_str(&text) {
+        return (cfg, None);
+    }
     // One bad value must not wipe the bookmarks on the next save. Keep a copy and drop only the bad keys.
-    let _ = fs::copy(path, path.with_extension("toml.bad"));
-    crate::log::error(&format!("config {}: {err}", path.display()));
+    let backup = path.with_extension("toml.bad");
+    let note = match fs::copy(path, &backup) {
+        Ok(_) => format!("Original saved as {}.", backup.display()),
+        Err(err) => format!("Couldn’t back up {}: {err}", path.display()),
+    };
+    crate::log::error(&format!("Invalid settings in {}. {note}", path.display()));
     let Ok(mut table) = toml::from_str::<toml::Table>(&text) else {
-        return Config::default();
+        return (Config::default(), Some(format!("Invalid settings file. Using defaults. {note}")));
     };
     table.retain(|key, value| {
         let mut one = toml::Table::new();
         one.insert(key.to_string(), value.clone());
         one.try_into::<Config>().is_ok()
     });
-    table.try_into().unwrap_or_default()
+    let cfg = match table.try_into() {
+        Ok(cfg) => cfg,
+        Err(_) => return (Config::default(), Some(format!("Couldn’t recover settings. Using defaults. {note}"))),
+    };
+    (cfg, Some(format!("Some settings were invalid and have been reset. {note}")))
 }
 
 pub fn save(cfg: &Config) -> io::Result<()> {
     let path = config_path();
     let mut base = base();
-    let merged = match (base.as_ref(), read_strict(&path)) {
+    let merged = match (base.as_ref(), read_strict(&path)?) {
         (Some(old), Some(disk)) => merge(old, cfg, &disk),
         _ => cfg.clone(),
     };
@@ -420,6 +453,26 @@ mod tests {
         assert!(old_config.background_stretch);
         let off: Config = toml::from_str("background_stretch = false").unwrap();
         assert!(!off.background_stretch);
+    }
+
+    #[test]
+    fn startup_distinguishes_missing_settings_from_failed_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(read_config(&path).1.is_none());
+        assert!(read_config(dir.path()).1.is_some());
+        let backup = path.with_extension("toml.bad");
+        fs::create_dir(&backup).unwrap();
+        fs::write(&path, "theme = 'mine'\nbackground_stretch = 99").unwrap();
+        let (cfg, notice) = read_config(&path);
+        assert_eq!(cfg.theme, "mine");
+        assert!(notice.unwrap().contains("Couldn’t back up"));
+        assert!(read_strict(&path).is_err());
+        fs::remove_dir(&backup).unwrap();
+        assert!(read_config(&path).1.unwrap().contains("toml.bad"));
+        assert!(read_strict(&path).unwrap().is_none());
+        fs::write(&path, "theme = [").unwrap();
+        assert!(read_strict(&path).is_err());
     }
 
     #[test]

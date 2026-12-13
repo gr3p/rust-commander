@@ -1088,7 +1088,7 @@ fn search_nested_names(dir: &Path) -> Result<(), String> {
         let mut finished = None;
         search::run(options, || false, |event| match event {
             Event::Matches(paths) => found.extend(paths),
-            Event::Finished { errors, cancelled } => finished = Some((errors, cancelled)),
+            Event::Finished { errors, cancelled, .. } => finished = Some((errors, cancelled)),
         });
         (found, finished)
     };
@@ -1132,7 +1132,7 @@ fn search_cancelled(dir: &Path) -> Result<(), String> {
             batches += 1;
             stopped.set(true);
         }
-        Event::Finished { errors, cancelled } => finished = Some((errors, cancelled)),
+        Event::Finished { errors, cancelled, .. } => finished = Some((errors, cancelled)),
     });
     eq(batches, 1, "stopped after the first batch")?;
     eq(finished, Some((0, true)), "cancelled status")
@@ -1151,7 +1151,7 @@ fn search_stops_at_limit(dir: &Path) -> Result<(), String> {
         duplicates: false, in_archives: false,
     }, || false, |event| match event {
         Event::Matches(paths) => found += paths.len(),
-        Event::Finished { errors, cancelled } => finished = Some((errors, cancelled)),
+        Event::Finished { errors, cancelled, .. } => finished = Some((errors, cancelled)),
     });
     eq(found, search::MAX_RESULTS, "results past the limit")?;
     eq(finished, Some((0, false)), "search finished")

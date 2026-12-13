@@ -27,7 +27,28 @@ pub struct Options {
 #[derive(Debug)]
 pub enum Event {
     Matches(Vec<PathBuf>),
-    Finished { errors: usize, cancelled: bool },
+    Finished { errors: usize, first_error: Option<String>, cancelled: bool },
+}
+
+#[derive(Default)]
+struct ReadErrors {
+    count: usize,
+    first: Option<String>,
+}
+
+impl ReadErrors {
+    fn record(&mut self, path: &Path, err: impl std::fmt::Display) {
+        self.count += 1;
+        self.first.get_or_insert_with(|| format!("{}: {err}", path.display()));
+    }
+
+    fn read<T>(&mut self, path: &Path, result: std::io::Result<T>) -> Option<T> {
+        result.map_err(|err| self.record(path, err)).ok()
+    }
+
+    fn finished(self, cancelled: bool) -> Event {
+        Event::Finished { errors: self.count, first_error: self.first, cancelled }
+    }
 }
 
 // Each result is a row of widgets, about 10 KB; a one-letter search from / would take gigabytes.
@@ -43,7 +64,7 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
     let filter = NameFilter::new(fold(&options.query, options.case_sensitive));
     let text_needle = if options.case_sensitive { options.text.clone() } else { options.text.to_lowercase() };
     let mut stack = vec![options.root.clone()];
-    let mut errors = 0;
+    let mut errors = ReadErrors::default();
     let mut found = 0;
     let mut matches = Vec::with_capacity(64);
     let mut seen_archives = std::collections::HashSet::new();
@@ -51,44 +72,32 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
         if cancelled(&stop) {
             break;
         }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => {
-                errors += 1;
-                continue;
-            }
-        };
+        let Some(entries) = errors.read(&dir, fs::read_dir(&dir)) else { continue };
         for entry in entries {
             if cancelled(&stop) || found == MAX_RESULTS {
                 break;
             }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(_) => {
-                    errors += 1;
-                    continue;
-                }
-            };
+            let Some(entry) = errors.read(&dir, entry) else { continue };
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if !options.hidden && name.starts_with('.') {
                 continue;
             }
-            let kind = match entry.file_type() {
-                Ok(kind) => kind,
-                Err(_) => {
-                    errors += 1;
-                    continue;
-                }
-            };
             let path = entry.path();
+            let Some(kind) = errors.read(&path, entry.file_type()) else { continue };
             if kind.is_dir() && options.recursive {
                 stack.push(path.clone());
             }
             let name_ok = name_matches(&name, &filter, &options);
             let search_archive = options.in_archives && kind.is_file() && crate::archive::is_archive(&path);
-            if (!name_ok && !search_archive) || !meta_ok(&path, &options) {
+            if !name_ok && !search_archive {
                 continue;
+            }
+            if options.min_size.is_some() || options.max_size.is_some() || options.min_mtime.is_some() || options.max_mtime.is_some() {
+                let Some(meta) = errors.read(&path, fs::symlink_metadata(&path)) else { continue };
+                if !meta_ok(&meta, &options) {
+                    continue;
+                }
             }
             if kind.is_dir() || kind.is_symlink() {
                 if options.files_only || !options.text.is_empty() {
@@ -99,13 +108,13 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
             }
             // Opening a FIFO or device would block.
             let mut hit = name_ok && (options.text.is_empty()
-                || kind.is_file() && file_contains(&path, text_needle.as_bytes(), !options.case_sensitive, &cancelled, &stop));
+                || kind.is_file() && errors.read(&path, file_contains(&path, text_needle.as_bytes(), !options.case_sensitive, &cancelled, &stop)) == Some(true));
             if !hit && search_archive && seen_archives.insert(path.clone()) {
                 match crate::archive::archive_hit(&path, &options.query, &options.text, options.case_sensitive, &|| cancelled(&stop)) {
                     Ok(true) => hit = true,
                     Ok(false) => {}
                     Err(crate::archive::Fail::Cancelled) => stop.store(true, Ordering::Relaxed),
-                    Err(_) => errors += 1,
+                    Err(err) => errors.record(&path, err),
                 }
             }
             if !hit {
@@ -118,56 +127,44 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
             break;
         }
     }
-    emit(Event::Finished { errors, cancelled: cancelled(&stop) });
+    emit(errors.finished(cancelled(&stop)));
 }
 
 fn run_duplicates(options: &Options, cancelled: &impl Fn(&AtomicBool) -> bool, stop: &AtomicBool, emit: &mut impl FnMut(Event)) {
     let filter = NameFilter::new(fold(&options.query, options.case_sensitive));
     let mut stack = vec![options.root.clone()];
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    let mut errors = 0;
+    let mut errors = ReadErrors::default();
     while let Some(dir) = stack.pop() {
         if cancelled(stop) {
             break;
         }
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => {
-                errors += 1;
-                continue;
-            }
-        };
+        let Some(entries) = errors.read(&dir, fs::read_dir(&dir)) else { continue };
         for entry in entries {
             if cancelled(stop) {
                 break;
             }
-            let Ok(entry) = entry else {
-                errors += 1;
-                continue;
-            };
+            let Some(entry) = errors.read(&dir, entry) else { continue };
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if !options.hidden && name.starts_with('.') {
                 continue;
             }
-            let Ok(kind) = entry.file_type() else {
-                errors += 1;
-                continue;
-            };
             let path = entry.path();
+            let Some(kind) = errors.read(&path, entry.file_type()) else { continue };
             if kind.is_dir() && options.recursive {
                 stack.push(path.clone());
             }
             if !kind.is_file() {
                 continue;
             }
-            if !name_matches(&name, &filter, options) || !meta_ok(&path, options) {
+            if !name_matches(&name, &filter, options) {
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                errors += 1;
+            let Some(meta) = errors.read(&path, fs::symlink_metadata(&path)) else { continue };
+            if !meta_ok(&meta, options) {
                 continue;
-            };
+            }
             by_size.entry(meta.len()).or_default().push(path);
         }
     }
@@ -183,8 +180,9 @@ fn run_duplicates(options: &Options, cancelled: &impl Fn(&AtomicBool) -> bool, s
                 break;
             }
             match hash_file(&path, &|| cancelled(stop)) {
-                Ok(hash) => by_hash.entry(hash).or_default().push(path),
-                Err(_) => errors += 1,
+                Ok(Some(hash)) => by_hash.entry(hash).or_default().push(path),
+                Ok(None) => break,
+                Err(err) => errors.record(&path, err),
             }
         }
         for (_hash, paths) in by_hash {
@@ -200,7 +198,7 @@ fn run_duplicates(options: &Options, cancelled: &impl Fn(&AtomicBool) -> bool, s
         }
     }
     flush(&mut matches, emit);
-    emit(Event::Finished { errors, cancelled: cancelled(stop) });
+    emit(errors.finished(cancelled(stop)));
 }
 
 fn push_match(matches: &mut Vec<PathBuf>, emit: &mut impl FnMut(Event), path: PathBuf, found: &mut usize) {
@@ -225,50 +223,40 @@ fn name_matches(name: &str, filter: &NameFilter, options: &Options) -> bool {
     options.query.is_empty() || if options.case_sensitive { filter.matches(name) } else { filter.matches(&name.to_lowercase()) }
 }
 
-fn meta_ok(path: &Path, options: &Options) -> bool {
-    if options.min_size.is_none() && options.max_size.is_none() && options.min_mtime.is_none() && options.max_mtime.is_none() {
-        return true;
-    }
-    let Ok(meta) = fs::symlink_metadata(path) else { return false };
+fn meta_ok(meta: &fs::Metadata, options: &Options) -> bool {
     if meta.is_dir() && (options.min_size.is_some() || options.max_size.is_some()) {
         return false;
-    }
-    if meta.is_dir() && options.min_mtime.is_none() && options.max_mtime.is_none() {
-        return true;
     }
     let size = meta.len();
     if options.min_size.is_some_and(|min| size < min) || options.max_size.is_some_and(|max| size > max) {
         return false;
     }
-    let modified = meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let modified = std::os::unix::fs::MetadataExt::mtime(meta);
     if options.min_mtime.is_some_and(|min| modified < min) || options.max_mtime.is_some_and(|max| modified > max) {
         return false;
     }
     true
 }
 
-fn file_contains(path: &Path, needle: &[u8], fold: bool, cancelled: &impl Fn(&AtomicBool) -> bool, stop: &AtomicBool) -> bool {
+fn file_contains(path: &Path, needle: &[u8], fold: bool, cancelled: &impl Fn(&AtomicBool) -> bool, stop: &AtomicBool) -> std::io::Result<bool> {
     if needle.is_empty() {
-        return true;
+        return Ok(true);
     }
-    let Ok(mut file) = File::open(path) else { return false };
+    let mut file = File::open(path)?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut carry = Vec::new();
     let mut first = true;
     loop {
         if cancelled(stop) {
-            return false;
+            return Ok(false);
         }
-        let Ok(n) = file.read(&mut buf) else { return false };
-        if n == 0 {
-            return false;
-        }
-        if first && buf[..n].contains(&0) {
-            return false;
+        let n = file.read(&mut buf)?;
+        if n == 0 || first && buf[..n].contains(&0) {
+            return Ok(false);
         }
         first = false;
         if window_has(&carry, &buf[..n], needle, fold) {
-            return true;
+            return Ok(true);
         }
         // Keep the tail across reads, also when a read is shorter than the needle.
         carry.extend_from_slice(&buf[..n]);
@@ -308,13 +296,13 @@ pub(crate) fn window_has(carry: &[u8], next: &[u8], needle: &[u8], fold: bool) -
     })
 }
 
-fn hash_file(path: &Path, cancelled: &dyn Fn() -> bool) -> std::io::Result<String> {
+fn hash_file(path: &Path, cancelled: &dyn Fn() -> bool) -> std::io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
         if cancelled() {
-            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+            return Ok(None);
         }
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -327,7 +315,7 @@ fn hash_file(path: &Path, cancelled: &dyn Fn() -> bool) -> std::io::Result<Strin
     for byte in digest {
         hex.push_str(&format!("{byte:02x}"));
     }
-    Ok(hex)
+    Ok(Some(hex))
 }
 
 #[cfg(test)]
@@ -358,6 +346,26 @@ mod tests {
             duplicates: false,
             in_archives: false,
         }
+    }
+
+    #[test]
+    fn cancelled_duplicate_hash_is_not_a_read_error() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(hash_file(file.path(), &|| true).unwrap(), None);
+    }
+
+    #[test]
+    fn missing_root_is_reported_in_both_search_modes() {
+        let (dir, _) = base("missing-root");
+        let missing = dir.join("gone");
+        for duplicates in [false, true] {
+            let mut events = Vec::new();
+            run(Options { duplicates, ..opts(&missing) }, || false, |event| events.push(event));
+            assert!(matches!(&events[..], [Event::Finished { errors: 1, first_error: Some(reason), cancelled: false }]
+                if reason.contains(&missing.display().to_string())));
+        }
+        assert!(file_contains(&missing, b"a", false, &|_| false, &AtomicBool::new(false)).is_err());
+        fs::remove_dir(dir).unwrap();
     }
 
     fn hits(options: Options) -> Vec<PathBuf> {

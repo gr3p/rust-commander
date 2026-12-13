@@ -9,7 +9,6 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use rust_commander::config;
 use rust_commander::listing::format_size;
 use rust_commander::places;
 use rust_commander::state::PaneId;
@@ -83,7 +82,7 @@ impl App {
     pub(in crate::ui::app) fn toggle_usage(&mut self, sender: &ComponentSender<Self>) {
         let pane = self.state.active.index();
         if self.inside_archive() && !self.usage_scanning(pane) && self.usage_valid(pane).is_none() {
-            self.status = "Inside an archive".into();
+            self.status = "Disk usage needs a folder. Leave the archive first.".into();
             return;
         }
         if self.usage_scanning(pane) {
@@ -142,7 +141,7 @@ impl App {
         if let Some(mount) = remember {
             if !self.cfg.usage_network_ok.contains(&mount) {
                 self.cfg.usage_network_ok.push(mount);
-                let _ = config::save(&self.cfg);
+                self.save_settings();
             }
         }
         self.start_usage(pane, Medium::Network, sender);
@@ -399,7 +398,7 @@ impl App {
             Err(err) => {
                 rust_commander::log::error(&format!("usage {err}"));
                 self.usage_off(pane);
-                self.status = err;
+                self.status = format!("Couldn’t calculate disk usage: {err}");
                 return;
             }
         };
@@ -485,7 +484,7 @@ impl App {
         let counting = self.usage_scanning(pane);
         if !counting && self.usage_valid(pane).is_none() {
             if self.inside_archive() {
-                self.status = "Inside an archive".into();
+                self.status = "Leave the archive before following folder sizes.".into();
                 return;
             }
             self.begin_usage(pane, true, sender);

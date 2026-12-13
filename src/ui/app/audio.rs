@@ -7,7 +7,6 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
 use rust_commander::audio::{self, DEFAULT_VOLUME, Event, Player, Playlist, Repeat, State, TrackInfo, VisualStyle};
-use rust_commander::config;
 use rust_commander::imageview;
 use rust_commander::listing;
 use rust_commander::lister::PreviewBody;
@@ -824,7 +823,7 @@ impl App {
         if let Some(session) = self.audio.session.as_mut() {
             session.list.set_shuffle(self.cfg.player_shuffle);
         }
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.status = format!("Shuffle {}", if self.cfg.player_shuffle { "on" } else { "off" });
         self.paint_music_settings();
     }
@@ -839,7 +838,7 @@ impl App {
         if let Some(session) = self.audio.session.as_mut() {
             session.list.set_repeat(repeat);
         }
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.status = format!("Repeat {}", repeat.name());
         self.paint_music_settings();
     }
@@ -847,7 +846,7 @@ impl App {
     pub(in crate::ui::app) fn audio_set_visual_on(&mut self, on: bool) {
         if self.cfg.player_visual_on != on {
             self.cfg.player_visual_on = on;
-            let _ = config::save(&self.cfg);
+            self.save_settings();
         }
         self.paint_music_settings();
     }
@@ -855,7 +854,7 @@ impl App {
     pub(in crate::ui::app) fn audio_set_visual_style(&mut self, style: VisualStyle) {
         if self.cfg.visual_style() != style {
             self.cfg.player_visual = style.name().to_string();
-            let _ = config::save(&self.cfg);
+            self.save_settings();
         }
         self.paint_music_settings();
     }
@@ -866,7 +865,7 @@ impl App {
             return;
         }
         *pick(&mut self.cfg) = value;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
     }
 
     fn tuned(&self, mut look: Look) -> Look {

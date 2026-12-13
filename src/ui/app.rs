@@ -69,8 +69,8 @@ struct QuickEdit {
 
 #[derive(Clone, Copy)]
 enum Work {
-    Transfer,
-    Delete,
+    Transfer(Kind),
+    Delete { permanent: bool },
     Unpack,
     Pack,
     Sfv,
@@ -79,6 +79,7 @@ enum Work {
     Shred,
     Test,
     Encode,
+    Decode,
 }
 
 #[derive(Clone, Copy)]
@@ -221,6 +222,7 @@ pub struct App {
     shell: Shell,
     cfg: Config,
     status: String,
+    config_save_failed: Cell<bool>,
     // The message last seen in `status` and since when, so an old one can give way to the tips.
     status_seen: (String, Instant),
     dirty: [bool; 2],
@@ -355,7 +357,7 @@ impl SimpleComponent for App {
 
     fn init(smoke: bool, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
         let widgets = view_output!();
-        let cfg = config::load();
+        let (cfg, config_notice) = config::load_with_notice();
         let shell = shell::build(&root, sender.input_sender(), &cfg.icon_pack);
         shell::set_flash_enabled(cfg.flash_feedback);
         shell::set_blink_speed(cfg.blink_speed);
@@ -416,7 +418,8 @@ impl SimpleComponent for App {
             state,
             shell,
             cfg,
-            status: String::new(),
+            status: config_notice.unwrap_or_default(),
+            config_save_failed: Cell::new(false),
             status_seen: (String::new(), Instant::now()),
             dirty: [true, true],
             wanted_widths: [None, None],
@@ -1205,7 +1208,7 @@ impl App {
             4 => self.open_external(false),
             5 if shift => {
                 let Some(src) = self.cursor_path() else {
-                    self.status = "Nothing selected".into();
+                    self.status = "Place the cursor on the item you want to copy under a new name.".into();
                     return;
                 };
                 self.ask = Some(Ask::CopyAs(src));
@@ -1215,7 +1218,7 @@ impl App {
             5 => {
                 let sources = self.state.selected_paths(self.state.active);
                 if sources.is_empty() {
-                    self.status = "Nothing selected".into();
+                    self.status = "Select a file or folder to copy. Use Space to mark several items.".into();
                     return;
                 }
                 self.ask = Some(Ask::Copy(sources.clone()));
@@ -1229,7 +1232,7 @@ impl App {
             }
             6 if shift => {
                 let Some(src) = self.cursor_path() else {
-                    self.status = "Nothing selected".into();
+                    self.status = "Place the cursor on the item you want to rename.".into();
                     return;
                 };
                 self.ask = Some(Ask::Rename(src));
@@ -1239,7 +1242,7 @@ impl App {
             6 => {
                 let sources = self.state.selected_paths(self.state.active);
                 if sources.is_empty() {
-                    self.status = "Nothing selected".into();
+                    self.status = "Select a file or folder to move. Use Space to mark several items.".into();
                     return;
                 }
                 self.ask = Some(Ask::Move(sources.clone()));
@@ -1259,7 +1262,7 @@ impl App {
                 let paths = self.state.selected_paths(self.state.active);
                 let what = match paths.as_slice() {
                     [] => {
-                        self.status = "Nothing selected".into();
+                        self.status = "Select a file or folder to delete first.".into();
                         return;
                     }
                     [one] => one
@@ -1311,7 +1314,7 @@ impl App {
             Some(Ask::CopyAs(src)) => {
                 // "." or ".." would merge the copy into an existing folder.
                 if let Err(err) = ops::check_name(text.trim()) {
-                    self.status = err.to_string();
+                    self.status = format!("Can’t copy under this name: {err}");
                 } else {
                     let dest = src.parent().unwrap_or(Path::new(".")).join(text.trim());
                     self.spawn_transfer(vec![(src, dest)], Kind::Copy, sender);
@@ -1319,7 +1322,7 @@ impl App {
             }
             Some(Ask::Rename(path)) => match ops::rename_in_place(&path, text.trim()) {
                 Ok(_) => self.refresh_active(sender),
-                Err(err) => self.status = err.to_string(),
+                Err(err) => self.status = format!("Couldn’t rename {} to “{}”: {err}", path.display(), text.trim()),
             },
             Some(Ask::Mkdir) => {
                 let parent = self.state.tab(self.state.active).path.clone();
@@ -1348,7 +1351,7 @@ impl App {
                     }
                     Err(err) => {
                         rust_commander::log::error(&format!("create {name}: {err}"));
-                        self.status = err.to_string();
+                        self.show_error("New file", &format!("Couldn’t create “{name}” in {}: {err}", parent.display()));
                     }
                 }
             }
@@ -1402,7 +1405,7 @@ impl App {
             Err(err) => {
                 self.state.cancel_load(id, token);
                 rust_commander::log::error(&format!("list pane={pane}: {err}"));
-                self.status = self.unreachable_note(&err).unwrap_or(err);
+                self.status = self.unreachable_note(&err).unwrap_or_else(|| format!("Couldn’t open folder: {err}"));
             }
         }
     }
@@ -1525,7 +1528,7 @@ impl App {
 
     fn open_archive(&mut self, sender: &ComponentSender<Self>, fresh: bool) {
         if self.archive_wait || self.list_wait.is_some() || self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = "Wait for the current operation to finish before opening another archive.".into();
             return;
         }
         let id = self.state.active;
@@ -1583,7 +1586,7 @@ impl App {
         let listed = match result {
             Ok(listed) => listed,
             Err(err) => {
-                self.status = err;
+                self.status = format!("Couldn’t open archive {}: {err}", wait.file.display());
                 return;
             }
         };
@@ -1742,7 +1745,7 @@ impl App {
             pane.ascending = true;
         }
         self.cfg.sort = self.state.pane(id).sort.as_config().into();
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.touch(id);
         self.show_sort_indicator();
     }
@@ -1806,6 +1809,7 @@ impl App {
                 rust_commander::listing::entry_path(&self.state.tab(self.state.active).path, e)
             })
         }) else {
+            self.status = "Select a file to open first.".into();
             return;
         };
         if viewer && self.cfg.viewer.trim().is_empty() {
@@ -1814,7 +1818,7 @@ impl App {
             std::thread::spawn(move || {
                 if let Err(err) = launch_default(&path) {
                     rust_commander::log::error(&err);
-                    tx.emit(Msg::Status(err));
+                    tx.emit(Msg::Status(format!("Couldn’t open {}: {err}", path.display())));
                 }
             });
             return;
@@ -1830,15 +1834,15 @@ impl App {
         };
         if argv.is_empty() {
             self.status = if viewer {
-                "No viewer found".into()
+                "No viewer found. Set a default application for this file type.".into()
             } else {
-                "No editor found".into()
+                "No editor found. Choose an editor in Settings (F12).".into()
             };
             return;
         }
         if let Err(err) = spawn_argv(&argv) {
             rust_commander::log::error(&err);
-            self.status = err;
+            self.status = if viewer { format!("Couldn’t open {}: {err}", path.display()) } else { format!("{err}. Check the editor in Settings (F12).") };
         }
     }
 
@@ -1884,7 +1888,9 @@ impl App {
         }
         self.hot_pane = self.state.active;
         self.hot_stack = vec![None];
-        config::reload_bookmarks(&mut self.cfg);
+        if let Err(err) = config::reload_bookmarks(&mut self.cfg) {
+            self.status = format!("Couldn’t refresh bookmarks from {}: {err}", config::config_path().display());
+        }
         self.present_hot(sender);
     }
 
@@ -1997,7 +2003,7 @@ impl App {
             target,
             kind: String::new(),
         });
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         if self.hot_stack.is_empty() {
             self.hot_stack = vec![None];
         }
@@ -2010,7 +2016,7 @@ impl App {
             return;
         };
         self.cfg.bookmarks.remove(index);
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         for slot in &mut self.hot_stack {
             if let Some(i) = slot {
                 if *i == index {
@@ -2039,7 +2045,7 @@ impl App {
 
     fn hot_stored(&mut self, marks: Vec<Bookmark>) {
         self.cfg.bookmarks = marks;
-        let _ = config::save(&self.cfg);
+        self.save_settings();
         self.close_dialog();
     }
 
@@ -3065,7 +3071,7 @@ fn launch_default(path: &Path) -> Result<(), String> {
 
 fn spawn_argv(argv: &[std::ffi::OsString]) -> Result<(), String> {
     if argv.is_empty() {
-        return Err("No application".into());
+        return Err("No application is configured for this file type.".into());
     }
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
@@ -3261,11 +3267,12 @@ fn typed_dir(current: &Path, text: &str) -> Result<PathBuf, String> {
     } else {
         current.join(&raw)
     };
-    let path = std::fs::canonicalize(&path).map_err(|_| format!("Not a directory: {text}"))?;
-    if path.is_dir() {
+    let why = |err: std::io::Error| format!("Couldn’t open “{text}”: {err}");
+    let path = std::fs::canonicalize(&path).map_err(why)?;
+    if std::fs::metadata(&path).map_err(why)?.is_dir() {
         Ok(path)
     } else {
-        Err(format!("Not a directory: {text}"))
+        Err(format!("“{text}” is not a folder. Enter a folder path instead."))
     }
 }
 

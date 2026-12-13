@@ -31,7 +31,7 @@ Early release (0.2): expect rough edges, and please [report them](https://github
 
 - **Easy on memory with big files.** Files are streamed in 1 MiB chunks and the viewer reads only the part on screen, so a multi-gigabyte file costs no more memory than a small one.
 
-- **Find anything.** Search by name or by what is inside your files, and filter the list as you type.
+- **Find anything.** Search by name or by what is inside your files, and filter the list as you type. If a file or folder can’t be read, the search keeps the matches it found and shows the first error and its path.
 
 - **See what takes the space.** Press Ctrl+U and every row gets a size bar and a percentage, counted on all cores without leaving the disk. Press Ctrl+R and the counting follows you as you open folders, so you can dig down to the big ones.
 
@@ -239,6 +239,8 @@ While the mode is on, the status line below the panels offers the next steps: Fo
 On a network disk (SMB, NFS, sshfs and other FUSE mounts) the program asks first, because every folder is a question to the server. The answer "Always for this disk" is kept in `usage_network_ok` in the config file. A count that gets no answer for ten seconds says so, and Cancel gives the window back at once. `usage_apparent = true` in the config counts file lengths instead of space on disk.
 
 ### Themes
+
+If settings can’t be saved, changes remain active in the current window. On startup, Rust Commander tries to back up invalid settings as `config.toml.bad` and recover valid entries. It won’t overwrite a damaged file without a matching backup. Hover over the status line to read long messages in full.
 
 The theme is the base for fonts and colors. The Theme dropdown starts with `omarchy`, the default, then the built-in themes, then any theme under `~/.config/omarchy/themes` or `/usr/share/omarchy/themes` (a user theme with the same name wins). Picking one saves it to `config.toml` and to `~/.config/rust-commander/active-theme`. Adding a built-in theme is one entry in `src/theme.rs`.
 

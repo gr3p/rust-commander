@@ -131,10 +131,10 @@ pub struct TextForm {
 pub fn read_for_edit(path: &Path, charset: Charset) -> Result<(String, TextForm), String> {
     let meta = fs::metadata(path).map_err(|err| err.to_string())?;
     if !meta.is_file() {
-        return Err("not a file".into());
+        return Err("Select a regular text file.".into());
     }
     if meta.len() > EDIT_MAX {
-        return Err("File too large to edit".into());
+        return Err("The built-in editor supports files up to 1 MiB. Use an external editor for larger files.".into());
     }
     // No bytes to decode. An empty file is editable in every charset.
     if meta.len() == 0 {
@@ -144,10 +144,11 @@ pub fn read_for_edit(path: &Path, charset: Charset) -> Result<(String, TextForm)
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) if choose_charset(name, &bytes, charset) == Charset::Utf8 => text,
-        _ => return Err("Edit is UTF-8".into()),
+        Ok(_) => return Err("Switch the character encoding to UTF-8 before editing.".into()),
+        Err(_) => return Err("This file isn’t valid UTF-8. Use an editor that supports its encoding.".into()),
     };
     if text.contains('\0') {
-        return Err("Edit is for text".into());
+        return Err("The file contains null bytes and may be binary. Only text files can be edited.".into());
     }
     let bom = text.starts_with('\u{feff}');
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -604,7 +605,7 @@ mod tests {
         fs::write(&path, "a\r\nb\n").unwrap();
         assert_eq!(read_for_edit(&path, Charset::Utf8).unwrap(), ("a\r\nb\n".to_string(), TextForm::default()));
         fs::write(&path, "a\0b").unwrap();
-        assert_eq!(read_for_edit(&path, Charset::Utf8).unwrap_err(), "Edit is for text");
+        assert!(read_for_edit(&path, Charset::Utf8).unwrap_err().contains("null bytes"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -613,12 +614,12 @@ mod tests {
         let dir = scratch("no");
         let path = dir.join("note.txt");
         write_text(&path, "hello\n", TextForm::default()).unwrap();
-        assert_eq!(read_for_edit(&path, Charset::Ansi).unwrap_err(), "Edit is UTF-8");
+        assert!(read_for_edit(&path, Charset::Ansi).unwrap_err().contains("Switch"));
         fs::write(&path, [0xff]).unwrap();
-        assert_eq!(read_for_edit(&path, Charset::Utf8).unwrap_err(), "Edit is UTF-8");
+        assert!(read_for_edit(&path, Charset::Utf8).unwrap_err().contains("valid UTF-8"));
         let big = dir.join("big.txt");
         fs::write(&big, vec![b'a'; EDIT_MAX as usize + 1]).unwrap();
-        assert_eq!(read_for_edit(&big, Charset::Utf8).unwrap_err(), "File too large to edit");
+        assert!(read_for_edit(&big, Charset::Utf8).unwrap_err().contains("1 MiB"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -8,7 +8,6 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 use relm4::RelmWidgetExt;
 
-use rust_commander::config::{self};
 use rust_commander::ops::{self, Choice, Kind, Report};
 use rust_commander::state::PaneId;
 
@@ -17,15 +16,17 @@ use crate::ui::msg::Msg;
 use super::{App, Ask, Job, JobOut, PendingUnpack, Phase, Queued, Work, home_dir};
 
 const LONG_JOB_AFTER: Duration = Duration::from_millis(500);
+pub(super) const BUSY: &str = "Another file operation is running. Wait for it to finish or cancel it first.";
+pub(super) const STOPPED: &str = "The background task stopped unexpectedly. Check the affected files before retrying.";
 
 impl App {
     pub(in crate::ui::app) fn spawn_transfer(&mut self, items: Vec<(PathBuf, PathBuf)>, kind: Kind, sender: &ComponentSender<Self>) {
         if items.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select files or folders to transfer first.".into();
             return;
         }
         // One job at a time. A second job would take over the progress and conflict channels.
-        let Some(pipes) = self.open_job(Work::Transfer) else { return };
+        let Some(pipes) = self.open_job(Work::Transfer(kind)) else { return };
         self.name_job(if kind == Kind::Move { "Moving" } else { "Copying" });
         run_transfer(items, kind, Arc::new(std::sync::atomic::AtomicBool::new(false)), pipes);
         let _ = sender;
@@ -33,10 +34,10 @@ impl App {
 
     pub(in crate::ui::app) fn spawn_delete(&mut self, paths: Vec<PathBuf>, permanent: bool, sender: &ComponentSender<Self>) {
         if paths.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select files or folders to delete first.".into();
             return;
         }
-        let Some(pipes) = self.open_job(Work::Delete) else { return };
+        let Some(pipes) = self.open_job(Work::Delete { permanent }) else { return };
         let caption = if permanent { "Deleting" } else { "Moving to trash" };
         self.name_job(caption);
         self.status = caption.into();
@@ -106,7 +107,7 @@ impl App {
                         rust_commander::listing::format_size(progress.done),
                         rust_commander::listing::format_size(progress.total)
                     ));
-                } else if matches!(job.work, Work::Verify | Work::Delete) && progress.total > 0 {
+                } else if matches!(job.work, Work::Verify | Work::Delete { .. }) && progress.total > 0 {
                     amount = Some(format!("{} / {}", progress.done, progress.total));
                 }
                 show = job.started.elapsed() > Duration::from_millis(200);
@@ -117,7 +118,7 @@ impl App {
             }
             let done = match job.done_rx.try_recv() {
                 Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("stopped".into())),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(STOPPED.into())),
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             // A fast test only leaves the result. A longer one keeps this window and fills the bar.
@@ -125,7 +126,7 @@ impl App {
                 show = done.is_none() && job.started.elapsed() > Duration::from_millis(200);
             }
             // A small delete never shows it, not even for a burst of progress.
-            if matches!(job.work, Work::Delete) {
+            if matches!(job.work, Work::Delete { .. }) {
                 show = false;
             }
             // Any job still running after half a second gets the window, also while it sends nothing new,
@@ -181,8 +182,7 @@ impl App {
     }
 
     pub(in crate::ui::app) fn finish_job(&mut self, result: Result<Report, String>, sender: &ComponentSender<Self>) {
-        let work = self.job.as_ref().map(|job| job.work).unwrap_or(Work::Transfer);
-        self.job = None;
+        let Some(Job { work, .. }) = self.job.take() else { return };
         self.usage_after_job(sender);
         let retry_password = matches!(&result, Err(err) if err == "Password required" || err == "Wrong password")
             && self.pending.as_ref().is_some_and(|pending| pending.asked < 2);
@@ -191,24 +191,25 @@ impl App {
             Err(err) => err.eq_ignore_ascii_case("cancelled"),
         };
         let show_test = matches!(work, Work::Test) && !cancelled && !retry_password;
-        let mut test_dialog = false;
+        let mut result_shown = false;
         if let Some((win, label, bar, log)) = self.progress.take() {
             if matches!(work, Work::Verify) && win.is_visible() {
                 self.settle_sfv(&win, &label, &bar, log.as_ref(), &result);
+                result_shown = true;
                 self.close_dialog();
                 self.dialog = Some(win);
             } else if show_test && win.is_visible() {
                 self.settle_test(&win, &label, &bar, &result);
                 self.close_dialog();
                 self.dialog = Some(win);
-                test_dialog = true;
+                result_shown = true;
             } else {
                 win.close();
             }
         }
-        if show_test && !test_dialog {
+        if show_test && !result_shown {
             self.show_test_result(&result);
-            test_dialog = true;
+            result_shown = true;
         }
         if let Err(err) = &result {
             if err.eq_ignore_ascii_case("cancelled") {
@@ -221,23 +222,28 @@ impl App {
                 return;
             }
             self.pending = None;
-            if !test_dialog && !matches!(work, Work::Verify | Work::Transfer) {
-                let title = match work {
-                    Work::Unpack if err.starts_with("Archive is damaged") => "Damaged archive",
-                    Work::Unpack if err.starts_with("Skipped ") => "Unpack",
-                    Work::Unpack => "Unpack failed",
-                    Work::Pack => "Pack failed",
-                    Work::Sfv | Work::Sum => "Checksum failed",
-                    Work::Shred => "Secure delete failed",
-                    Work::Test => "Test failed",
-                    Work::Encode => "Encode failed",
-                    Work::Delete => "Delete failed",
-                    Work::Verify | Work::Transfer => "Failed",
-                };
+            let title = match work {
+                Work::Unpack if err.starts_with("Archive is damaged") => "Damaged archive",
+                Work::Unpack if err.starts_with("Skipped ") => "Some items weren’t extracted",
+                Work::Unpack => "Couldn’t extract the archive",
+                Work::Pack => "Couldn’t create the archive",
+                Work::Sfv | Work::Sum => "Couldn’t create the checksum file",
+                Work::Shred => "Secure delete failed",
+                Work::Test => "Archive test failed",
+                Work::Encode => "Encoding failed",
+                Work::Decode => "Decoding failed",
+                Work::Delete { permanent: false } => "Couldn’t move items to the trash",
+                Work::Delete { permanent: true } => "Permanent deletion failed",
+                Work::Verify => "Checksum verification failed",
+                Work::Transfer(Kind::Move) => "Move failed",
+                Work::Transfer(Kind::Copy) => "Copy failed",
+                Work::Transfer(Kind::Sync) => "Folder synchronization failed",
+            };
+            if !result_shown {
                 self.show_error(title, err);
             }
-            rust_commander::log::error(&format!("job {err}"));
-            self.status = first_line(err);
+            rust_commander::log::error(&format!("{title}: {err}"));
+            self.status = format!("{title}: {}", first_line(err));
             self.refresh_both(sender);
             return;
         }
@@ -278,7 +284,7 @@ impl App {
 
     pub(in crate::ui::app) fn open_job(&mut self, work: Work) -> Option<JobOut> {
         if self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = BUSY.into();
             return None;
         }
         let (job, out) = new_job(work);
@@ -297,11 +303,11 @@ impl App {
         } else if let Some(path) = self.file_under_cursor() {
             path
         } else {
-            self.status = "Not an archive".into();
+            self.status = "Select an archive to unpack first.".into();
             return;
         };
         if !rust_commander::archive::is_testable(&path) {
-            self.status = "Not an archive".into();
+            self.status = format!("Can’t unpack {}. Select a supported archive.", path.display());
             return;
         }
         if rust_commander::archive::is_seven_zip(&path) && self.seven_zip().is_none() {
@@ -309,7 +315,7 @@ impl App {
             return;
         }
         if self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = BUSY.into();
             return;
         }
         let dest = if pick {
@@ -436,7 +442,7 @@ impl App {
         self.close_dialog();
         if names.is_empty() {
             self.pending = None;
-            self.status = "Nothing selected".into();
+            self.status = "No archive entries selected. Nothing was extracted.".into();
             return;
         }
         let dest = self.target_dir(&dest);
@@ -609,11 +615,11 @@ impl App {
         }
         let sources = self.state.selected_paths(self.state.active);
         if sources.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select files or folders to add to the archive.".into();
             return;
         }
         if self.job.is_some() {
-            self.status = "Busy".into();
+            self.status = BUSY.into();
             return;
         }
         let dest = self.pack_suggestion(here);
@@ -855,7 +861,7 @@ impl App {
     pub(in crate::ui::app) fn start_sfv(&mut self, sender: &ComponentSender<Self>) {
         let sources = self.state.selected_paths(self.state.active);
         if sources.is_empty() {
-            self.status = "Nothing selected".into();
+            self.status = "Select files to create a checksum list.".into();
             return;
         }
         let dest = self.sfv_dest(&sources);
@@ -995,7 +1001,7 @@ impl App {
     }
 
     pub(in crate::ui::app) fn spawn_decode(&mut self, source: PathBuf, dest_dir: PathBuf, sender: &ComponentSender<Self>) {
-        let Some(pipes) = self.open_job(Work::Encode) else { return };
+        let Some(pipes) = self.open_job(Work::Decode) else { return };
         self.name_job("Decoding");
         let _ = sender;
         spawn_worker(move || {
@@ -1010,7 +1016,7 @@ impl App {
         let tab = self.state.tab(self.state.active);
         // Archive rows are not files in the folder.
         if tab.packed.is_some() {
-            return Err("Inside an archive");
+            return Err("Extract the files before verifying checksums.");
         }
         let mut found = None;
         for entry in &tab.entries {
@@ -1018,11 +1024,11 @@ impl App {
                 continue;
             }
             if found.is_some() {
-                return Err("Select a checksum file");
+                return Err("Several checksum files found. Place the cursor on the one to verify.");
             }
             found = Some(rust_commander::listing::entry_path(&tab.path, entry));
         }
-        found.ok_or("No checksum file")
+        found.ok_or("No checksum file found in this folder. Use Shift+F9 to create one.")
     }
 
     fn settle_sfv(
@@ -1131,7 +1137,7 @@ impl App {
         } else {
             self.cfg.rar = path;
         }
-        let _ = config::save(&self.cfg);
+        self.save_settings();
     }
 
     pub(in crate::ui::app) fn show_error(&mut self, title: &str, text: &str) {
@@ -1145,6 +1151,7 @@ impl App {
         column.set_margin_all(12);
         let label = gtk::Label::new(Some(text));
         label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_xalign(0.0);
         label.set_selectable(true);
         let ok = gtk::Button::with_mnemonic("_OK");
@@ -1183,6 +1190,7 @@ impl App {
         let text = self.status_text();
         if self.shell.status.text().as_str() != text {
             self.shell.status.set_text(&text);
+            self.shell.status.set_tooltip_text(Some(&text));
         }
     }
 

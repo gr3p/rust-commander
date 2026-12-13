@@ -24,9 +24,14 @@ impl App {
         }
         let dest = self.state.tab(self.state.active).path.clone();
         let Some(clipboard) = gtk::gdk::Display::default().map(|display| display.clipboard()) else {
-            self.status = "Nothing to paste".into();
+            self.status = "Can’t paste files. The desktop clipboard is unavailable.".into();
             return;
         };
+        let formats = clipboard.formats();
+        if !FILE_CLIP.iter().any(|mime| formats.contain_mime_type(mime)) {
+            self.status = "Copy or cut files in a file manager before pasting here.".into();
+            return;
+        }
         let tx = sender.input_sender().clone();
         clipboard.read_async(FILE_CLIP, gtk::glib::Priority::DEFAULT, gtk::gio::Cancellable::NONE, move |result| {
             let msg = match result {
@@ -34,7 +39,7 @@ impl App {
                     Ok(bytes) => Msg::DesktopPaste { mime: mime.to_string(), bytes, dest },
                     Err(err) => Msg::Status(err),
                 },
-                Err(_) => Msg::Status("Nothing to paste".into()),
+                Err(err) => Msg::Status(format!("Couldn’t read the clipboard: {err}")),
             };
             tx.emit(msg);
         });
@@ -49,12 +54,12 @@ impl App {
     ) {
         let files = desktop_files(mime, bytes);
         if files.paths.is_empty() {
-            self.status = "Nothing to paste".into();
+            self.status = "No local file paths found on the clipboard. Copy the files again.".into();
             return;
         }
         let items: Vec<_> = jobs::items_into(files.paths, dest).into_iter().filter(|(src, dst)| src != dst).collect();
         if items.is_empty() {
-            self.status = "Already here".into();
+            self.status = "Nothing pasted. The selected items are already in this folder.".into();
             return;
         }
         let cut = files.cut;
@@ -75,13 +80,14 @@ impl App {
 fn read_clipboard(stream: &gtk::gio::InputStream) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
-        let chunk = stream.read_bytes(64 * 1024, gtk::gio::Cancellable::NONE).map_err(|err| err.to_string())?;
+        let chunk = stream.read_bytes(64 * 1024, gtk::gio::Cancellable::NONE)
+            .map_err(|err| format!("Couldn’t read the file list from the clipboard: {err}"))?;
         if chunk.is_empty() {
             break;
         }
         out.extend_from_slice(&chunk);
         if out.len() > 1024 * 1024 {
-            return Err("Clipboard is too large".into());
+            return Err("The clipboard file list exceeds 1 MiB. Copy fewer items at a time.".into());
         }
     }
     let _ = stream.close(gtk::gio::Cancellable::NONE);
