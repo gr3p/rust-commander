@@ -199,10 +199,15 @@ impl AppState {
         )
     }
 
+    fn visible_count(&self, id: PaneId) -> usize {
+        let pane = self.pane(id);
+        listing::visible_count(&pane.tab().entries, self.show_hidden, &pane.filter)
+    }
+
     pub fn cursor_entry(&self, id: PaneId) -> Option<&Entry> {
-        let vis = self.visible(id);
-        let cursor = self.tab(id).cursor;
-        vis.get(cursor).and_then(|&i| self.tab(id).entries.get(i))
+        let pane = self.pane(id);
+        let tab = pane.tab();
+        listing::visible_entry(&tab.entries, pane.sort, pane.ascending, self.show_hidden, &pane.filter, tab.cursor)
     }
 
     pub fn show_hits(&mut self, id: PaneId, paths: &[PathBuf]) {
@@ -225,7 +230,7 @@ impl AppState {
         let tab = self.tab_mut(id);
         tab.entries = tab.entries.iter().filter_map(|entry| hit_entry(&listing::entry_path(&dir, entry))).collect();
         tab.marked.retain(|path| fs::symlink_metadata(path).is_ok());
-        let len = self.visible(id).len();
+        let len = self.visible_count(id);
         let tab = self.tab_mut(id);
         tab.cursor = tab.cursor.min(len.saturating_sub(1));
     }
@@ -348,32 +353,36 @@ impl AppState {
     }
 
     pub fn selected_paths(&self, id: PaneId) -> Vec<PathBuf> {
-        if self.tab(id).packed.is_some() {
+        let tab = self.tab(id);
+        if tab.packed.is_some() {
             return Vec::new();
         }
-        let dir = self.tab(id).path.clone();
-        let marked_set = self.tab(id).marked.clone();
-        let vis = self.visible(id);
-        let entries = &self.tab(id).entries;
-        let marked: Vec<PathBuf> = vis
-            .iter()
-            .filter_map(|&i| {
-                let entry = &entries[i];
-                if entry.name.as_ref() == ".." {
-                    return None;
-                }
-                let path = listing::entry_path(&dir, entry);
-                marked_set.contains(&path).then_some(path)
-            })
-            .collect();
-        if !marked.is_empty() {
-            return marked;
+        if tab.marked.is_empty() {
+            return self.cursor_entry(id)
+                .filter(|e| e.name.as_ref() != "..")
+                .map(|e| listing::entry_path(&tab.path, e))
+                .into_iter()
+                .collect();
         }
-        self.cursor_entry(id)
-            .filter(|e| e.name.as_ref() != "..")
-            .map(|e| listing::entry_path(&dir, e))
-            .into_iter()
-            .collect()
+        let vis = self.visible(id);
+        let mut marked = Vec::new();
+        let mut current = None;
+        for (row, i) in vis.into_iter().enumerate() {
+            let entry = &tab.entries[i];
+            if entry.name.as_ref() == ".." {
+                continue;
+            }
+            let path = listing::entry_path(&tab.path, entry);
+            if tab.marked.contains(&path) {
+                marked.push(path);
+            } else if row == tab.cursor {
+                current = Some(path);
+            }
+        }
+        if marked.is_empty() {
+            marked.extend(current);
+        }
+        marked
     }
 
     pub fn toggle_mark(&mut self) {
@@ -518,8 +527,7 @@ impl AppState {
         let aim = tab.aim.take();
         // A reload of the same folder keeps the cursor on its file, not on its row number.
         let kept = tab.pending.is_none().then(|| {
-            let visible = listing::visible_indices(&tab.entries, sort, ascending, show_hidden, &filter);
-            visible.get(tab.cursor).map(|&slot| tab.entries[slot].name.clone())
+            listing::visible_entry(&tab.entries, sort, ascending, show_hidden, &filter, tab.cursor).map(|entry| entry.name.clone())
         });
         // The filter belongs to the folder on screen. A new folder starts unfiltered.
         let left = tab.pending.as_ref().is_some_and(|(next, _)| next != &tab.path);
@@ -593,7 +601,7 @@ impl AppState {
 
     pub fn move_cursor(&mut self, delta: isize) {
         let id = self.active;
-        let len = self.visible(id).len() as isize;
+        let len = self.visible_count(id) as isize;
         if len == 0 {
             return;
         }
@@ -605,7 +613,7 @@ impl AppState {
 
     pub fn set_cursor(&mut self, index: usize) {
         let id = self.active;
-        let len = self.visible(id).len();
+        let len = self.visible_count(id);
         if len == 0 {
             return;
         }
@@ -677,6 +685,46 @@ mod tests {
             mode: 0o644,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn cursor_matches_display_order_with_ties_filters_and_hidden_files() {
+        let mut state = AppState::new("/left".into(), "/right".into());
+        let id = PaneId::Left;
+        let mut hidden = file(".hidden.txt");
+        hidden.flags |= crate::entry::HIDDEN;
+        state.tab_mut(id).entries = vec![Entry::dotdot(), dir("sub"), hidden, file("z.rs"), file("Å.txt"), file("å.txt")];
+        for sort in [SortKey::Name, SortKey::Size, SortKey::Ext, SortKey::Time, SortKey::Attr] {
+            state.pane_mut(id).sort = sort;
+            for ascending in [false, true] {
+                state.pane_mut(id).ascending = ascending;
+                for filter in ["", "*.TXT", "å", "missing"] {
+                    state.pane_mut(id).filter = filter.into();
+                    for show_hidden in [true, false] {
+                        state.show_hidden = show_hidden;
+                        let visible = state.visible(id);
+                        state.set_cursor(usize::MAX);
+                        assert_eq!(state.tab(id).cursor, visible.len() - 1);
+                        for (row, &slot) in visible.iter().enumerate() {
+                            state.set_cursor(row);
+                            assert!(std::ptr::eq(state.cursor_entry(id).unwrap(), &state.tab(id).entries[slot]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filtered_marks_fall_back_to_the_cursor_but_not_the_parent() {
+        let mut state = AppState::new("/left".into(), "/right".into());
+        let id = PaneId::Left;
+        state.tab_mut(id).entries = vec![Entry::dotdot(), file("a.txt"), file("b.rs")];
+        state.tab_mut(id).marked.insert("/left/a.txt".into());
+        state.pane_mut(id).filter = "*.rs".into();
+        assert!(state.selected_paths(id).is_empty());
+        state.move_cursor(1);
+        assert_eq!(state.selected_paths(id), [PathBuf::from("/left/b.rs")]);
     }
 
     #[test]

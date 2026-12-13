@@ -111,6 +111,53 @@ pub fn read_dir_while(path: &Path, stop: impl Fn() -> bool) -> io::Result<Vec<En
     Ok(out)
 }
 
+fn has_parent(entries: &[Entry]) -> bool {
+    entries.first().is_some_and(|e| e.name.as_ref() == "..")
+}
+
+fn candidates(entries: &[Entry], show_hidden: bool) -> impl Iterator<Item = (usize, &Entry)> {
+    entries.iter().enumerate().filter(move |(_, e)| e.name.as_ref() != ".." && (show_hidden || !e.is_hidden()))
+}
+
+fn matching<'a>(entries: &'a [Entry], show_hidden: bool, filter: &str) -> impl Iterator<Item = (usize, String)> + 'a {
+    let filter = filter.to_lowercase();
+    let pattern = (filter.contains('*') || filter.contains('?')).then(|| filter.chars().collect::<Vec<_>>());
+    // Lowercased once per entry, not twice per comparison.
+    candidates(entries, show_hidden).filter_map(move |(i, e)| {
+        let name = e.name.to_lowercase();
+        let keep = filter.is_empty() || pattern.as_ref().map_or_else(|| name.contains(&filter), |pattern| wildcard_match(pattern, &name));
+        keep.then_some((i, name))
+    })
+}
+
+pub(crate) fn visible_count(entries: &[Entry], show_hidden: bool, filter: &str) -> usize {
+    let count = if filter.is_empty() {
+        candidates(entries, show_hidden).count()
+    } else {
+        matching(entries, show_hidden, filter).count()
+    };
+    count + usize::from(has_parent(entries))
+}
+
+pub(crate) fn visible_entry<'a>(
+    entries: &'a [Entry], sort: SortKey, ascending: bool, show_hidden: bool, filter: &str, cursor: usize,
+) -> Option<&'a Entry> {
+    let parent = usize::from(has_parent(entries));
+    if cursor < parent {
+        return entries.first();
+    }
+    let at = cursor - parent;
+    let mut keyed: Vec<_> = matching(entries, show_hidden, filter).collect();
+    if at >= keyed.len() {
+        return None;
+    }
+    // Selection is unstable: break ties by input position to match the stable sort in visible_indices.
+    let (_, selected, _) = keyed.select_nth_unstable_by(at, |(a, a_low), (b, b_low)| {
+        cmp_entries(&entries[*a], a_low, &entries[*b], b_low, sort, ascending).then_with(|| a.cmp(b))
+    });
+    entries.get(selected.0)
+}
+
 pub fn visible_indices(
     entries: &[Entry],
     sort: SortKey,
@@ -118,23 +165,10 @@ pub fn visible_indices(
     show_hidden: bool,
     filter: &str,
 ) -> Vec<usize> {
-    let filter = filter.to_lowercase();
-    let pattern = (filter.contains('*') || filter.contains('?')).then(|| filter.chars().collect::<Vec<_>>());
-    // Lowercased once per entry, not twice per comparison.
-    let mut keyed: Vec<(usize, String)> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.name.as_ref() != "..")
-        .filter(|(_, e)| show_hidden || !e.is_hidden())
-        .filter_map(|(i, e)| {
-            let name = e.name.to_lowercase();
-            let keep = pattern.as_ref().map_or_else(|| name.contains(&filter), |pattern| wildcard_match(pattern, &name));
-            keep.then_some((i, name))
-        })
-        .collect();
+    let mut keyed: Vec<_> = matching(entries, show_hidden, filter).collect();
     keyed.sort_by(|(a, a_low), (b, b_low)| cmp_entries(&entries[*a], a_low, &entries[*b], b_low, sort, ascending));
     let mut idxs: Vec<usize> = keyed.into_iter().map(|(i, _)| i).collect();
-    if entries.first().is_some_and(|e| e.name.as_ref() == "..") {
+    if has_parent(entries) {
         idxs.insert(0, 0);
     }
     idxs
