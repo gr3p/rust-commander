@@ -1495,6 +1495,8 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
     preview_kind.set_vexpand(true);
     let mini = MiniPlayer::new(sender);
     let preview_wait = row::dot_spin();
+    preview_wait.set_content_width(16);
+    preview_wait.set_content_height(16);
     let preview_overlay = gtk::Overlay::new();
     preview_overlay.set_child(Some(&preview_kind));
     preview_overlay.add_overlay(&preview_wait);

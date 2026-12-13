@@ -2061,19 +2061,6 @@ impl App {
             let tab_active = self.state.pane(id).active;
             self.paint_archive_column(pane);
             let pane_dirty = self.dirty[pane];
-            let rows: Vec<(Entry, bool)> = if pane_dirty {
-                let vis = self.state.visible(id);
-                let marked = self.state.tab(id).marked.clone();
-                vis.iter()
-                    .map(|&i| {
-                        let entry = self.state.tab(id).entries[i].clone();
-                        let path = rust_commander::state::AppState::entry_mark(self.state.tab(id), &entry);
-                        (entry, marked.contains(&path))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
             let usage = self.usage_modes[pane]
                 .as_ref()
                 .filter(|_| self.state.tab(id).packed.is_none() && !self.state.tab(id).feed)
@@ -2148,25 +2135,28 @@ impl App {
                 }
             }
             if pane_dirty {
-                rust_commander::log::info(&format!("list reload pane={pane} rows={}", rows.len()));
-                ui.store.remove_all();
-                let up = self.state.tab(id).packed.as_ref().filter(|packed| packed.prefix.is_empty()).and_then(|packed| {
+                let tab = self.state.tab(id);
+                let visible = self.state.visible(id);
+                rust_commander::log::info(&format!("list reload pane={pane} rows={}", visible.len()));
+                let up = tab.packed.as_ref().filter(|packed| packed.prefix.is_empty()).and_then(|packed| {
                     packed.file.file_name().map(|name| name.to_string_lossy().into_owned())
                 });
-                for (entry, marked) in &rows {
-                    let obj = EntryObject::from_entry(
-                        entry,
-                        &self.state.tab(id).path,
-                        *marked,
-                        self.cfg.file_icons,
-                        &crate::ui::iconpack::active(&self.cfg.icon_pack),
-                        up.as_deref(),
-                    );
+                let pack = crate::ui::iconpack::active(&self.cfg.icon_pack);
+                let mut rows = Vec::with_capacity(visible.len());
+                let mut columns = Vec::new();
+                for i in visible {
+                    let entry = &tab.entries[i];
+                    let marked = !tab.marked.is_empty() && tab.marked.contains(&rust_commander::state::AppState::entry_mark(tab, entry));
+                    let obj = EntryObject::from_entry(entry, &tab.path, marked, self.cfg.file_icons, &pack, up.as_deref());
                     row::paint_usage_row(&obj, usage);
-                    ui.store.append(&obj);
+                    rows.push(obj);
+                    if self.cfg.auto_columns {
+                        columns.push(entry.clone());
+                    }
                 }
+                ui.store.splice(0, ui.store.n_items(), &rows);
                 self.dirty[pane] = false;
-                pending[pane] = Some(rows.iter().map(|(entry, _)| entry.clone()).collect());
+                pending[pane] = Some(columns);
             }
             let n = ui.selection.n_items();
             if n > 0 {
