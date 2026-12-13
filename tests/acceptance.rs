@@ -1968,14 +1968,17 @@ fn usage_rows_match_listing_names(dir: &Path) -> Result<(), String> {
     let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
     fs::create_dir_all(dir.join(odd)).map_err(s)?;
     fs::write(dir.join(odd).join("f"), vec![0u8; 64]).map_err(s)?;
+    let other = std::ffi::OsStr::from_bytes(b"caf\xff");
+    fs::create_dir_all(dir.join(other)).map_err(s)?;
+    fs::write(dir.join(other).join("f"), vec![0u8; 16]).map_err(s)?;
     fs::create_dir_all(dir.join("plain")).map_err(s)?;
     fs::write(dir.join("plain/f"), vec![0u8; 32]).map_err(s)?;
     let mode = usage::Mode { apparent: true, same_device: true };
     let report = usage::run(&usage::Options { root: dir.to_path_buf(), mode, threads: 2 }, &|| false, &mut |_| {}).map_err(s)?;
     let view = usage::View::from_counts(dir, mode, &report.children, &report.bytes, &[], false);
     for entry in listing::read_dir(dir).map_err(s)?.iter().filter(|e| e.name.as_ref() != "..") {
-        let cell = view.cell(&entry.name).ok_or_else(|| format!("no number for {}", entry.name))?;
-        let want = if entry.name.as_ref() == "plain" { 32 } else { 64 };
+        let cell = view.cell(entry.os_name()).ok_or_else(|| format!("no number for {}", entry.name))?;
+        let want = if entry.os_name() == other { 16 } else if entry.os_name() == odd { 64 } else { 32 };
         eq(cell.bytes, want, &entry.name)?;
     }
     Ok(())

@@ -259,7 +259,8 @@ Etapp 1 och 2 är byggda. De öppna frågorna fick förslagen som svar: andel av
 
 - **Kärnan** är `src/usage.rs`. `usage::run(&Options, &cancelled, &mut progress) -> io::Result<Report>` returnerar rapporten i stället för en `Event::Finished`. Roten läses först av anroparens tråd, sedan tar en pool vid. Mappar ner till nivå 3 får egna summor (tak 50 000), vilket är det cachen lagrar. `View` håller siffrorna per rad, `Cache` minnescachen, `Watchdog` stillastående-vakten.
 - **Symlänkar** räknas som 0 i skenbart läge (som gamla `folder_bytes`) och med sina egna block i allokerat läge. `folder_bytes` (Egenskaper) går nu via samma kärna.
-- **Cachen** justerar inte med delta. En egen filjobb och Refresh markerar mappen och dess föräldrar som `stale` (siffran visas dämpad), och räkningen startar om på lokala diskar. Nätverksdiskar räknar inte om av sig själva efter ett filjobb.
+- **Cachen** justerar inte med delta. Ett filjobb och Refresh markerar mappen och dess föräldrar som `stale` (siffran visas dämpad), och räkningen startar om på lokala diskar. På nätverksdiskar dämpas även resultat från räkningar som pågick under filjobbet. F2 räknar om. När en mapp krymper under 1 MiB tas den gamla storleken bort vid omräkning.
+- **Radmatchningen** använder filnamnets ursprungliga byte, även när flera namn visas med samma ersättningstecken.
 - **Kolumnen** har tom rubrik, som glyfkolumnen, så att storleksberäkning, sortering och rubrikklick lämnas orörda. Den tar sin bredd från Name (`USAGE_WIDTH`). Procenten står till vänster om stapeln.
 - **Kommandot** är `Act::DiskUsage`, Ctrl+U: första trycket räknar, under räkning avbryter det, därefter stänger det läget. F2 (Refresh) räknar om. Esc avbryter en pågående räkning.
 - **Nätverksdiskar:** en `AlertDialog` med Avbryt, Räkna och "Alltid för den här disken" (sparas som `usage_network_ok`). Alla `fuse.*` räknas som nätverk.
@@ -279,6 +280,8 @@ Rättat:
 Efter rättningen tar samma räkning 0,18 s, och den längsta pausen i fönstrets huvudloop under en räkning är under 90 ms. Mot en FUSE-disk med 8 ms per anrop visas popupen och spinnrarna, med längsta paus 65 ms. Testet `progress_is_capped_and_marks_open_folders` faller med det gamla beteendet (15 ms mellan rapporterna).
 
 ### Följ-läge (Ctrl+U+R)
+
+På en nätverksdisk behålls valet att följa när frågan om räkning besvaras. Ett engångsgodkännande gäller bara den aktuella mappen.
 
 Sticky-läget från etapp 3 är byggt som `Act::DiskUsageFollow`, Ctrl+U+R i F1 (Ctrl+R ensamt fungerar också). Panelen räknar varje mapp den öppnar. Ctrl+R igen slutar följa och behåller staplarna, Ctrl+U eller Esc stänger läget. På en nätverksdisk följer läget bara om disken står i `usage_network_ok`, annars stannar det med ett meddelande i statusraden. GUI-smoken går in i en undermapp i följ-läge, ser att den räknas, stänger följ-läget och ser att nästa mapp inte räknas.
 

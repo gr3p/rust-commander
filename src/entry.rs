@@ -16,6 +16,10 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn os_name(&self) -> &std::ffi::OsStr {
+        self.raw.as_deref().unwrap_or_else(|| std::ffi::OsStr::new(self.name.as_ref()))
+    }
+
     pub fn dotdot() -> Self {
         Self {
             name: "..".into(),

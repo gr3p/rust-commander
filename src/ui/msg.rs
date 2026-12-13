@@ -84,7 +84,7 @@ pub enum Msg {
     UsageTimer(u64),
     UsageCancel(u64),
     // The network disk question was answered. Some(mount) also remembers the disk.
-    UsageGo(usize, Option<String>),
+    UsageGo(usize, Option<String>, bool),
     DrivesChanged,
     MountVolume(usize, String),
     EjectVolume(String),

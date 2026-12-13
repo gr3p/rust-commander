@@ -44,6 +44,7 @@ mod imp {
         // The name as the listing has it, without the / or @ that Name shows.
         #[property(get, set)]
         entry_name: RefCell<String>,
+        pub(super) raw: std::cell::OnceCell<Box<std::ffi::OsStr>>,
         // The usage bar. Off outside the disk usage mode and for rows the count has not reached.
         #[property(get, set)]
         usage_on: Cell<bool>,
@@ -92,7 +93,7 @@ impl EntryObject {
         } else {
             listing::entry_path(dir, entry).display().to_string()
         };
-        glib::Object::builder()
+        let obj: Self = glib::Object::builder()
             .property("name", name)
             .property("ext", if skip { String::new() } else { listing::extension(&entry.name).to_string() })
             .property("size-text", size_text(entry, skip))
@@ -106,7 +107,11 @@ impl EntryObject {
             .property("stamp", entry.mtime as u64 ^ entry.size.rotate_left(32))
             .property("entry-name", entry.name.to_string())
             .property("is-dir", entry.is_dir())
-            .build()
+            .build();
+        if let Some(raw) = &entry.raw {
+            obj.imp().raw.get_or_init(|| raw.clone());
+        }
+        obj
     }
 }
 
@@ -305,14 +310,15 @@ pub fn paint_usage_row(obj: &EntryObject, view: Option<&rust_commander::usage::V
         return;
     };
     let draft = view.partial || view.stale;
-    let cell = view.cell(&name);
-    let Some(cell) = cell.filter(|cell| !cell.foreign) else {
+    let key = obj.imp().raw.get().map(Box::as_ref).unwrap_or_else(|| std::ffi::OsStr::new(&name));
+    let cell = view.cell(key);
+    let Some(cell) = cell.as_ref().filter(|cell| !cell.foreign) else {
         if obj.usage_on() {
             obj.set_usage_on(false);
         }
         if obj.is_dir() {
             // A folder on another mount, or one the count has not reached yet.
-            size(if view.cell(&name).is_some() { "<MNT>".into() } else if draft { spin_frame().into() } else { "<DIR>".into() });
+            size(if cell.is_some() { "<MNT>".into() } else if view.partial { spin_frame().into() } else { "<DIR>".into() });
         }
         return;
     };

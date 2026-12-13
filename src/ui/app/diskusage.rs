@@ -47,6 +47,7 @@ pub(in crate::ui::app) struct UsageScan {
     over: Arc<AtomicBool>,
     started: Instant,
     watchdog: Watchdog,
+    stale: bool,
     entries: u64,
     total: u64,
     // How much of the disk is in use, when this folder is the whole disk. Gives the window a true percentage.
@@ -94,10 +95,10 @@ impl App {
             self.status = "Disk usage off".into();
             return;
         }
-        self.begin_usage(pane, sender);
+        self.begin_usage(pane, false, sender);
     }
 
-    fn begin_usage(&mut self, pane: usize, sender: &ComponentSender<Self>) {
+    fn begin_usage(&mut self, pane: usize, follow: bool, sender: &ComponentSender<Self>) {
         let id = PaneId::from_index(pane);
         let tab = self.state.tab(id);
         if tab.feed {
@@ -110,14 +111,14 @@ impl App {
             let (mount, kind) = usage::mount_of(&path).unwrap_or_else(|| (path.clone(), "network".into()));
             let mount = mount.display().to_string();
             if !self.cfg.usage_network_ok.contains(&mount) {
-                self.ask_network_count(pane, mount, &kind);
+                self.ask_network_count(pane, mount, &kind, follow);
                 return;
             }
         }
         self.start_usage(pane, medium, sender);
     }
 
-    fn ask_network_count(&mut self, pane: usize, mount: String, kind: &str) {
+    fn ask_network_count(&mut self, pane: usize, mount: String, kind: &str, follow: bool) {
         let dialog = gtk::AlertDialog::builder()
             .modal(true)
             .message("Count folder sizes on a network disk?")
@@ -131,13 +132,13 @@ impl App {
             .build();
         let tx = self.tx.clone();
         dialog.choose(Some(&self.shell.window), None::<&gtk::gio::Cancellable>, move |choice| match choice {
-            Ok(1) => tx.emit(Msg::UsageGo(pane, None)),
-            Ok(2) => tx.emit(Msg::UsageGo(pane, Some(mount.clone()))),
+            Ok(1) => tx.emit(Msg::UsageGo(pane, None, follow)),
+            Ok(2) => tx.emit(Msg::UsageGo(pane, Some(mount.clone()), follow)),
             _ => {}
         });
     }
 
-    pub(in crate::ui::app) fn usage_go(&mut self, pane: usize, remember: Option<String>, sender: &ComponentSender<Self>) {
+    pub(in crate::ui::app) fn usage_go(&mut self, pane: usize, remember: Option<String>, follow: bool, sender: &ComponentSender<Self>) {
         if let Some(mount) = remember {
             if !self.cfg.usage_network_ok.contains(&mount) {
                 self.cfg.usage_network_ok.push(mount);
@@ -145,6 +146,7 @@ impl App {
             }
         }
         self.start_usage(pane, Medium::Network, sender);
+        self.usage_follow[pane] = follow;
     }
 
     pub(in crate::ui::app) fn start_usage(&mut self, pane: usize, medium: Medium, sender: &ComponentSender<Self>) {
@@ -164,13 +166,13 @@ impl App {
         let root = self.state.tab(id).path.clone();
         let mode = Mode { apparent: self.cfg.usage_apparent, same_device: true };
         // Until the count says anything, show what the cache kept from an earlier one.
-        let known: Vec<(String, bool, u64)> = self
+        let known: Vec<_> = self
             .state
             .tab(id)
             .entries
             .iter()
             .filter(|entry| entry.name.as_ref() != "..")
-            .map(|entry| (entry.name.to_string(), entry.is_dir(), entry.size))
+            .map(|entry| (entry.os_name(), entry.is_dir(), entry.size))
             .collect();
         let view = View::prefilled(&root, mode, &known, &self.usage_cache, Instant::now());
         self.usage_modes[pane] = Some(UsageMode { tab: self.state.pane(id).active, view, medium });
@@ -219,6 +221,7 @@ impl App {
             over,
             started: Instant::now(),
             watchdog: Watchdog::new(Instant::now()),
+            stale: false,
             entries: 0,
             total: 0,
             disk_used: None,
@@ -296,6 +299,7 @@ impl App {
         let mode = scan.mode;
         let Some(held) = self.usage_modes[pane].as_mut() else { return };
         held.view = View::from_counts(&held.view.path, mode, &snap.children, &snap.bytes, &snap.open, true);
+        held.view.stale = scan.stale;
         self.paint_usage_rows(pane);
         self.paint_usage_popup(pane);
     }
@@ -407,7 +411,7 @@ impl App {
             report.unreadable,
             spent.as_secs_f64()
         ));
-        if !report.failed {
+        if !report.failed && !scan.stale {
             self.usage_cache.store(&report, scan.mode, scan.medium == Medium::Network, Instant::now());
         }
         if self.usage_owned(pane).is_none() {
@@ -416,6 +420,7 @@ impl App {
         }
         if let Some(held) = self.usage_modes[pane].as_mut() {
             held.view = View::from_counts(&scan.root, scan.mode, &report.children, &report.bytes, &[], report.failed);
+            held.view.stale = scan.stale;
         }
         self.apply_usage_sizes(pane);
         self.touch(id);
@@ -451,7 +456,7 @@ impl App {
             return;
         }
         for entry in tab.entries.iter_mut().filter(|entry| entry.is_dir() && entry.name.as_ref() != "..") {
-            entry.size = held.view.cell(&entry.name).filter(|cell| !cell.foreign).map_or(0, |cell| cell.bytes);
+            entry.size = held.view.cell(entry.os_name()).filter(|cell| !cell.foreign).map_or(0, |cell| cell.bytes);
         }
     }
 
@@ -483,7 +488,7 @@ impl App {
                 self.status = "Inside an archive".into();
                 return;
             }
-            self.begin_usage(pane, sender);
+            self.begin_usage(pane, true, sender);
             // A network disk asks first. Following waits for the answer and the count.
             if !self.usage_scanning(pane) {
                 return;
@@ -533,6 +538,14 @@ impl App {
             let Some(medium) = self.usage_valid(pane).map(|held| held.medium) else { continue };
             if medium != Medium::Network {
                 self.start_usage(pane, medium, sender);
+            } else {
+                if let Some(scan) = &mut self.usage_scans[pane] {
+                    scan.stale = true;
+                }
+                if let Some(held) = &mut self.usage_modes[pane] {
+                    held.view.stale = true;
+                }
+                self.paint_usage_rows(pane);
             }
         }
     }
@@ -769,16 +782,16 @@ impl App {
             }
             1 => {
                 // The question about a network disk comes first, and nothing starts until it is answered.
-                self.toggle_usage(sender);
+                self.toggle_usage_follow(sender);
                 if self.usage_scans[0].is_some() || self.usage_modes[0].is_some() {
                     fail("a network count started without asking");
                 }
             }
             2 => {
                 // "Always for this disk" starts the count and remembers the disk.
-                self.usage_go(0, Some(mount.display().to_string()), sender);
-                if self.usage_scans[0].is_none() {
-                    fail("the count did not start");
+                self.usage_go(0, Some(mount.display().to_string()), true, sender);
+                if self.usage_scans[0].is_none() || !self.usage_follow[0] {
+                    fail("the count did not start in follow mode");
                 }
                 if !self.cfg.usage_network_ok.contains(&mount.display().to_string()) {
                     fail("the disk was not remembered");
@@ -791,6 +804,10 @@ impl App {
                         let ok = self.usage_valid(0).is_some_and(|held| !held.view.partial && held.view.total() > 0);
                         if !ok {
                             fail("the count ended without numbers");
+                        }
+                        self.usage_after_job(sender);
+                        if self.usage_scanning(0) || !self.usage_valid(0).is_some_and(|held| held.view.stale) {
+                            fail("a file job should dim network numbers without restarting the count");
                         }
                         println!("SMOKE_NET_OK finished: {}", self.status);
                         std::process::exit(0);

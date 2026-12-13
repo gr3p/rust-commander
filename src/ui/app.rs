@@ -832,7 +832,7 @@ impl App {
             Msg::UsageDisk(serial, used) => self.on_usage_disk(serial, used),
             Msg::UsageTimer(serial) => self.on_usage_timer(serial),
             Msg::UsageCancel(serial) => self.cancel_usage_serial(serial),
-            Msg::UsageGo(pane, remember) => self.usage_go(pane, remember, &sender),
+            Msg::UsageGo(pane, remember, follow) => self.usage_go(pane, remember, follow, &sender),
             Msg::DrivesChanged => self.refresh_drives(sender),
             Msg::DriveStatus(text) => self.status = text,
             Msg::Status(text) => self.status = text,

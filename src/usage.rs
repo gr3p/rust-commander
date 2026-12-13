@@ -1,7 +1,7 @@
 // Disk usage of a folder: the size of every direct child, counted by a pool of threads.
 // No recursion anywhere. The tree is walked with a work stack on the heap, so depth cannot overflow the stack.
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -690,6 +690,8 @@ impl Cache {
         for (path, bytes) in &report.nodes {
             if *bytes >= MIN_CACHED {
                 self.map.insert((path.clone(), mode), Cached { bytes: *bytes, at: now, ttl, stale: false });
+            } else {
+                self.map.remove(&(path.clone(), mode));
             }
         }
         if self.map.len() > self.cap {
@@ -765,20 +767,20 @@ pub struct View {
     pub partial: bool,
     /// Taken from an earlier count. Shown dimmed until a new one replaces it.
     pub stale: bool,
-    items: HashMap<String, Item>,
+    items: HashMap<OsString, Item>,
     total: u64,
 }
 
 impl View {
     /// `open` has a flag per child for a count still running, or is empty.
     pub fn from_counts(path: &Path, mode: Mode, children: &[Child], bytes: &[u64], open: &[bool], partial: bool) -> Self {
-        let items: HashMap<String, Item> = children
+        let items = children
             .iter()
             .zip(bytes)
             .enumerate()
             .map(|(at, (child, bytes))| {
                 let open = open.get(at).copied().unwrap_or(false);
-                (child.name.to_string_lossy().into_owned(), Item { bytes: *bytes, foreign: child.foreign, known: true, open })
+                (child.name.clone(), Item { bytes: *bytes, foreign: child.foreign, known: true, open })
             })
             .collect();
         let mut view = Self { path: path.to_path_buf(), mode, partial, stale: false, items, total: 0 };
@@ -788,7 +790,7 @@ impl View {
 
     /// What the cache knows before the count has said anything: folders it kept, files by their length.
     /// `entries` is (name, is a folder, length).
-    pub fn prefilled(path: &Path, mode: Mode, entries: &[(String, bool, u64)], cache: &Cache, now: Instant) -> Self {
+    pub fn prefilled(path: &Path, mode: Mode, entries: &[(&OsStr, bool, u64)], cache: &Cache, now: Instant) -> Self {
         let items = entries
             .iter()
             .map(|(name, is_dir, len)| {
@@ -800,7 +802,7 @@ impl View {
                 } else {
                     Item { bytes: *len, foreign: false, known: true, open: false }
                 };
-                (name.clone(), item)
+                (name.to_os_string(), item)
             })
             .collect();
         let mut view = Self { path: path.to_path_buf(), mode, partial: true, stale: true, items, total: 0 };
@@ -821,8 +823,8 @@ impl View {
     }
 
     /// None for a name the count has not reached yet, or does not know.
-    pub fn cell(&self, name: &str) -> Option<Cell> {
-        let item = self.items.get(name)?;
+    pub fn cell(&self, name: impl AsRef<OsStr>) -> Option<Cell> {
+        let item = self.items.get(name.as_ref())?;
         if item.foreign {
             return Some(Cell { open: false, bytes: 0, frac: 0.0, text: String::new(), foreign: true });
         }
@@ -1286,7 +1288,7 @@ mod tests {
         let now = Instant::now();
         let mut cache = Cache::default();
         cache.store(&report_of(&[("/r", 5 * MIN_CACHED), ("/r/known", 3 * MIN_CACHED)]), Mode::DISK, false, now);
-        let entries = [("known".to_string(), true, 0), ("other".to_string(), true, 0), ("file".to_string(), false, 10)];
+        let entries = [(OsStr::new("known"), true, 0), (OsStr::new("other"), true, 0), (OsStr::new("file"), false, 10)];
         let view = View::prefilled(Path::new("/r"), Mode::DISK, &entries, &cache, now);
         assert!(view.partial && view.stale);
         assert_eq!(view.cell("known").unwrap().bytes, 3 * MIN_CACHED);
@@ -1399,6 +1401,16 @@ mod tests {
         assert!(cache.get(Path::new("/a/big"), Mode::DISK, now + TTL + Duration::from_secs(1)).unwrap().stale);
         // The same folder counted another way is another entry.
         assert!(cache.get(Path::new("/a/big"), apparent(), now).is_none());
+    }
+
+    #[test]
+    fn recount_evicts_a_folder_that_shrank_below_the_cache_threshold() {
+        let now = Instant::now();
+        let mut cache = Cache::default();
+        for bytes in [MIN_CACHED, 4096] {
+            cache.store(&report_of(&[("/a", bytes)]), Mode::DISK, false, now);
+        }
+        assert!(cache.get(Path::new("/a"), Mode::DISK, now).is_none());
     }
 
     #[test]
