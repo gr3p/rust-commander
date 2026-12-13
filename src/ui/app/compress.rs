@@ -38,7 +38,8 @@ struct Dialog {
     replace: gtk::CheckButton,
     status: gtk::Label,
     wait: gtk::DrawingArea,
-    details: gtk::TextBuffer,
+    scroll: gtk::ScrolledWindow,
+    rows: gtk::gio::ListStore,
     ok: gtk::Button,
     close: gtk::Button,
     preview: RefCell<Option<Preview>>,
@@ -46,9 +47,68 @@ struct Dialog {
     running: Cell<bool>,
 }
 
+struct SizeRow {
+    cells: [String; 6],
+    tooltip: String,
+    total: bool,
+}
+
+impl SizeRow {
+    fn measured(name: &str, from: u64, to: u64, action: Option<&str>) -> Self {
+        let reduction = if to < from {
+            format!("{} ({:.1}%)", gtk::glib::format_size(from - to), (from - to) as f64 * 100.0 / from as f64)
+        } else {
+            "Not smaller".into()
+        };
+        Self {
+            cells: [name.into(), gtk::glib::format_size(from).into(), "→".into(), gtk::glib::format_size(to).into(), reduction, action.unwrap_or_default().into()],
+            tooltip: format!("{name}\n{from} bytes → {to} bytes"),
+            total: action.is_none(),
+        }
+    }
+}
+
+fn size_table(rows: &gtk::gio::ListStore) -> gtk::ColumnView {
+    let view = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(rows.clone()))));
+    view.set_show_column_separators(false);
+    view.set_show_row_separators(false);
+    for (index, title) in ["Image", "From", "", "To", "Reduction", "Action"].into_iter().enumerate() {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+            let label = gtk::Label::new(None);
+            label.set_xalign(if matches!(index, 1 | 3 | 4) { 1.0 } else { 0.0 });
+            label.set_margin_vertical(4);
+            if index == 0 {
+                label.set_width_chars(14);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                label.set_single_line_mode(true);
+            }
+            item.set_child(Some(&label));
+        });
+        factory.connect_bind(move |_, item| {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+            let Some(label) = item.child().and_downcast::<gtk::Label>() else { return };
+            let Some(data) = item.item().and_downcast::<gtk::glib::BoxedAnyObject>() else { return };
+            let row = data.borrow::<SizeRow>();
+            label.set_text(&row.cells[index]);
+            label.set_tooltip_text(Some(&row.tooltip));
+            if row.total {
+                label.add_css_class("heading");
+            } else {
+                label.remove_css_class("heading");
+            }
+        });
+        let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
+        column.set_expand(index == 0);
+        view.append_column(&column);
+    }
+    view
+}
+
 fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gtk::Window {
     let win = gtk::Window::builder().title("Image Compress").modal(true).transient_for(parent)
-        .destroy_with_parent(true).default_width(550).build();
+        .destroy_with_parent(true).default_width(760).build();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
     column.set_margin_all(16);
     let format = gtk::DropDown::from_strings(&["Keep JPEG, PNG and WebP • Convert other images to WebP", "Convert all to WebP"]);
@@ -87,9 +147,8 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     status_row.append(&wait);
     status_row.append(&status);
     column.append(&status_row);
-    let list = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(8).right_margin(8).top_margin(8).bottom_margin(8).pixels_below_lines(4).build();
-    let scroll = gtk::ScrolledWindow::builder().min_content_height(130).vexpand(true).child(&list).build();
+    let rows = gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>();
+    let scroll = gtk::ScrolledWindow::builder().min_content_height(160).vexpand(true).child(&size_table(&rows)).build();
     column.append(&scroll);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     buttons.set_halign(gtk::Align::End);
@@ -102,7 +161,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     win.set_child(Some(&column));
 
     let ui = Rc::new(Dialog {
-        paths: Arc::new(paths), quality, format, copy, replace, status, wait, details: list.buffer(), ok, close,
+        paths: Arc::new(paths), quality, format, copy, replace, status, wait, scroll, rows, ok, close,
         preview: RefCell::new(None), generation: Arc::new(AtomicU64::new(0)), running: Cell::new(false),
     });
     let weak = Rc::downgrade(&ui);
@@ -144,7 +203,7 @@ impl Dialog {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.preview.take();
         self.ok.set_sensitive(false);
-        self.details.set_text("");
+        self.rows.remove_all();
         row::set_dot_spin(&self.wait, true);
         self.status.set_text(&format!("Calculating compressed sizes…   Selected: {}", self.paths.len()));
         if self.running.replace(true) {
@@ -169,7 +228,6 @@ impl Dialog {
                 row::set_dot_spin(&ui.wait, false);
                 match result {
                     Ok(Ok(preview)) => {
-                        ui.details.set_text(&preview.details.join("\n"));
                         ui.ok.set_sensitive(preview.count() > 0);
                         if preview.replacements() == 0 {
                             ui.copy.set_active(true);
@@ -189,15 +247,44 @@ impl Dialog {
     fn summary(&self) {
         let preview = self.preview.borrow();
         let Some(p) = preview.as_ref() else { return };
-        if p.count() == 0 {
-            self.status.set_text("Nothing to save. Try a lower quality or WebP.");
-            return;
+        let replacing = self.replace.is_active();
+        let mut rows = Vec::with_capacity(p.details.len() + 1);
+        if p.count() > 0 {
+            rows.push(gtk::glib::BoxedAnyObject::new(SizeRow::measured("Total", p.before, p.after, None)));
         }
-        let replace = if self.replace.is_active() { p.replacements() } else { 0 };
-        let smaller = p.before - p.after;
-        self.status.set_text(&format!("{} → {}   •   {} smaller ({:.1}%)\nCopies: {}   •   Replace: {}   •   Skip: {}",
-            gtk::glib::format_size(p.before), gtk::glib::format_size(p.after), gtk::glib::format_size(smaller),
-            smaller as f64 * 100.0 / p.before as f64, p.count() - replace, replace, self.paths.len() - p.count()));
+        for detail in &p.details {
+            let row = match &detail.result {
+                Ok(m) => {
+                    let action = match (m.after >= m.before, m.converted, replacing) {
+                        (true, _, _) => "Skip",
+                        (_, true, _) => "WebP copy",
+                        (_, _, true) => "Replace",
+                        _ => "Copy",
+                    };
+                    SizeRow::measured(&detail.name, m.before, m.after, Some(action))
+                }
+                Err(err) => SizeRow {
+                    cells: [detail.name.clone(), "—".into(), String::new(), "—".into(), "Unavailable".into(), "Skip".into()],
+                    tooltip: format!("{}\n{err}", detail.name),
+                    total: false,
+                },
+            };
+            rows.push(gtk::glib::BoxedAnyObject::new(row));
+        }
+        self.rows.splice(0, self.rows.n_items(), &rows);
+        let replace = if replacing { p.replacements() } else { 0 };
+        let mut status = if p.count() == 0 {
+            "Nothing to save. Try a lower quality or WebP.".to_string()
+        } else {
+            format!("Copies: {}     Replace: {}     Skip: {}", p.count() - replace, replace, self.paths.len() - p.count())
+        };
+        if let Some((name, err)) = p.details.iter().find_map(|row| row.result.as_ref().err().map(|err| (&row.name, err))) {
+            if p.count() == 0 {
+                status = "Nothing to save.".into();
+            }
+            status.push_str(&format!("\nSkipped {name}: {err}"));
+        }
+        self.status.set_text(&status);
         self.ok.set_label(if replace > 0 { "Replace originals" } else { "OK" });
     }
 
@@ -220,7 +307,10 @@ impl Dialog {
             }).await;
             let status = match result {
                 Ok((saved, details)) => {
-                    ui.details.set_text(&details.join("\n"));
+                    let log = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar)
+                        .left_margin(8).right_margin(8).top_margin(8).bottom_margin(8).pixels_below_lines(4).build();
+                    log.buffer().set_text(&details.join("\n"));
+                    ui.scroll.set_child(Some(&log));
                     format!("Image Compress: saved {saved} of {count}. Skipped in preview: {}.", ui.paths.len() - count)
                 }
                 Err(_) => "Saving stopped unexpectedly. Check the output files before retrying.".into(),
@@ -249,6 +339,9 @@ fn compress_window_previews_before_saving() {
     let row = column.first_child().unwrap().next_sibling().unwrap();
     let quality = row.first_child().unwrap().next_sibling().and_downcast::<gtk::Scale>().unwrap();
     let buttons = column.last_child().unwrap();
+    let scroll = buttons.prev_sibling().and_downcast::<gtk::ScrolledWindow>().unwrap();
+    let table = scroll.child().and_downcast::<gtk::ColumnView>().unwrap();
+    let model = table.model().unwrap();
     let ok = buttons.last_child().and_downcast::<gtk::Button>().unwrap();
     let close = buttons.first_child().and_downcast::<gtk::Button>().unwrap();
     let wait = |ready: &dyn Fn() -> bool| {
@@ -259,8 +352,19 @@ fn compress_window_previews_before_saving() {
         }
     };
     wait(&|| ok.is_sensitive());
+    assert_eq!(model.n_items(), 2);
+    let total = model.item(0).and_downcast::<gtk::glib::BoxedAnyObject>().unwrap();
+    let file = model.item(1).and_downcast::<gtk::glib::BoxedAnyObject>().unwrap();
+    let total = total.borrow::<SizeRow>();
+    let file = file.borrow::<SizeRow>();
+    assert_eq!(file.cells[0], "photo.bmp");
+    assert_eq!(file.cells[1], gtk::glib::format_size(std::fs::metadata(&path).unwrap().len()).as_str());
+    assert_eq!(file.cells[1..5], total.cells[1..5]);
+    assert!(file.cells[4].contains('%'));
+    assert_eq!(file.cells[5], "WebP copy");
     quality.set_value(50.0);
     assert!(!ok.is_sensitive());
+    assert_eq!(model.n_items(), 0);
     wait(&|| ok.is_sensitive());
     assert!(!dest.exists());
     ok.emit_clicked();

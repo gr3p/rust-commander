@@ -25,11 +25,24 @@ struct Item {
     len: u64,
 }
 
+#[derive(Debug)]
+pub struct PreviewRow {
+    pub name: String,
+    pub result: Result<Measurement, String>,
+}
+
+#[derive(Debug)]
+pub struct Measurement {
+    pub before: u64,
+    pub after: u64,
+    pub converted: bool,
+}
+
 // One private scratch file per dialog. OK publishes exactly the bytes measured in the preview.
 pub struct Preview {
     scratch: File,
     items: Vec<Item>,
-    pub details: Vec<String>,
+    pub details: Vec<PreviewRow>,
     pub before: u64,
     pub after: u64,
 }
@@ -143,11 +156,11 @@ impl Preview {
             if cancelled() {
                 break;
             }
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let (original, converted, bytes) = match encode(path, options) {
                 Ok(result) => result,
                 Err(err) => {
-                    preview.details.push(format!("{name} — skipped: {err}"));
+                    preview.details.push(PreviewRow { name, result: Err(err.to_string()) });
                     continue;
                 }
             };
@@ -155,13 +168,12 @@ impl Preview {
             if cancelled() {
                 break;
             }
-            let size = format!("{name}   {} → {len} bytes{}", original.len(), if converted { " (WebP copy)" } else { "" });
+            let result = Ok(Measurement { before: original.len(), after: len, converted });
+            preview.details.push(PreviewRow { name, result });
             if len >= original.len() {
-                preview.details.push(format!("{size} — skipped: not smaller"));
                 continue;
             }
             preview.scratch.write_all(&bytes)?;
-            preview.details.push(size);
             preview.before += original.len();
             preview.items.push(Item { path: path.clone(), original, converted, offset: preview.after, len });
             preview.after += len;
@@ -332,9 +344,10 @@ mod tests {
         fs::write(&paths[2], compressed).unwrap();
         let preview = Preview::build(&paths, DEFAULT, || false).unwrap();
         assert_eq!(preview.count(), 0, "{:?}", preview.details);
-        assert!(preview.details[0].contains("Animated"));
-        assert!(preview.details[1].contains("Unrecognized"));
-        assert!(preview.details[2].contains("not smaller"));
+        assert!(preview.details[0].result.as_ref().unwrap_err().contains("Animated"));
+        assert!(preview.details[1].result.as_ref().unwrap_err().contains("Unrecognized"));
+        let tiny = preview.details[2].result.as_ref().unwrap();
+        assert!(tiny.after >= tiny.before);
     }
 
     #[test]

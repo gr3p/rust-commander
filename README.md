@@ -225,7 +225,7 @@ Auto column size is on by default and fits the columns to the panel as it is res
 
 ### Image Compress
 
-Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl+Shift+I** or choose **Image Compress** in F1. The dialog tries the compression in the background and shows the actual sizes before you save. Move the slider left for smaller files (normal quality: 82). The totals cover only images that will shrink. Copies use extra disk space because you keep both versions.
+Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl+Shift+I** or choose **Image Compress** in F1. The preview shows the original size, compressed size, reduction and planned action for each image. Hover over a row for exact byte counts or the reason it was skipped. Move the slider left for smaller files (normal quality: 82). The totals cover only images that will shrink. Copies use extra disk space because you keep both versions.
 
 JPEG and WebP use lossy compression. PNG stays lossless; the slider changes compression effort. BMP, still GIF and single-page TIFF are converted to WebP. You can also choose WebP for the whole selection. Image dimensions are preserved, as are EXIF and ICC profiles where supported. Other metadata may be lost. Animated images, multi-page TIFFs and inputs over 48 MiB are skipped.
 
