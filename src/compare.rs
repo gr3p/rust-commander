@@ -52,22 +52,22 @@ pub fn folders(roots: &[PathBuf; 2], hidden: bool, stop: &AtomicBool) -> io::Res
         let detail = match &sides {
             _ if sides.iter().flatten().any(|m| !m.is_file() && !m.is_dir() && !m.is_symlink()) => {
                 sources = [false; 2];
-                "Special file — skipped".into()
+                "Special files can’t be copied here".into()
             }
             [Some(m), None] | [None, Some(m)] => {
                 let side = if sources[0] { "left" } else { "right" };
                 let kind = if m.is_dir() {
-                    "folder (empty copy)"
+                    "folder only, without its contents"
                 } else if m.is_symlink() {
                     "link"
                 } else {
                     "file"
                 };
-                format!("Only {side} · {kind}")
+                format!("Only on the {side} · {kind}")
             }
             [Some(a), Some(b)] if a.file_type() != b.file_type() => {
                 sources = [false; 2];
-                "Type conflict — skipped".into()
+                "The same name refers to different file types".into()
             }
             [Some(a), Some(_)] if a.is_dir() => continue,
             [Some(a), Some(_)] if a.is_symlink() => {
@@ -80,8 +80,8 @@ pub fn folders(roots: &[PathBuf; 2], hidden: bool, stop: &AtomicBool) -> io::Res
             [Some(a), Some(b)] => {
                 let mut changes = Vec::new();
                 match a.modified()?.cmp(&b.modified()?) {
-                    std::cmp::Ordering::Greater => changes.push("Left newer"),
-                    std::cmp::Ordering::Less => changes.push("Right newer"),
+                    std::cmp::Ordering::Greater => changes.push("Newer on the left"),
+                    std::cmp::Ordering::Less => changes.push("Newer on the right"),
                     std::cmp::Ordering::Equal => {}
                 }
                 if a.len() != b.len() {
@@ -93,7 +93,11 @@ pub fn folders(roots: &[PathBuf; 2], hidden: bool, stop: &AtomicBool) -> io::Res
                 } else {
                     changes.push("Same content");
                 }
-                format!("{} · {} / {} B", changes.join(" · "), a.len(), b.len())
+                if a.len() == b.len() {
+                    format!("{} · {} B each", changes.join(" · "), a.len())
+                } else {
+                    format!("{} · Left: {} B · Right: {} B", changes.join(" · "), a.len(), b.len())
+                }
             }
             [None, None] => unreachable!(),
         };
@@ -130,7 +134,7 @@ fn mismatch(a: &[u8], b: &[u8], offset: u64) -> Option<String> {
     }
     let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
     let byte = |buf: &[u8]| buf.get(i).map_or_else(|| "EOF".into(), |x| format!("0x{x:02X}"));
-    Some(format!("First difference at offset {}: {} / {}", offset + i as u64, byte(a), byte(b)))
+    Some(format!("First difference at byte offset {}  ·  Left: {}  ·  Right: {}", offset + i as u64, byte(a), byte(b)))
 }
 
 fn first_difference(paths: &[PathBuf; 2], stop: &AtomicBool) -> io::Result<Option<String>> {
@@ -150,7 +154,7 @@ fn first_difference(paths: &[PathBuf; 2], stop: &AtomicBool) -> io::Result<Optio
 }
 
 pub struct Comparison {
-    pub summary: String,
+    pub difference: Option<String>,
     pub text: Option<[String; 2]>,
 }
 
@@ -180,8 +184,7 @@ pub fn files(paths: &[PathBuf; 2], stop: &AtomicBool) -> io::Result<Comparison> 
         }
         _ => (first_difference(paths, stop)?, None),
     };
-    let summary = difference.unwrap_or_else(|| "Byte-for-byte identical".into());
-    Ok(Comparison { summary, text })
+    Ok(Comparison { difference, text })
 }
 
 fn aligned(a: &str, b: &str) -> [String; 2] {
@@ -205,7 +208,7 @@ fn aligned(a: &str, b: &str) -> [String; 2] {
                 } else if let Some(body) = line.strip_suffix('\n') {
                     (body, "")
                 } else {
-                    (line, " [no LF]")
+                    (line, " [no final newline]")
                 };
                 let body = body.replace('\r', "␍");
                 writeln!(out[side], "{n:>5} {sign} {body}{ending}", n = n + 1).unwrap();
@@ -242,7 +245,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(rows[0].name == "different" && rows[0].detail.contains("Different content"));
         assert!(rows[1].detail.contains("Different size"));
-        assert!(rows[2].detail.contains("Right newer") && rows[2].detail.contains("Same content"));
+        assert!(rows[2].detail.contains("Newer on the right") && rows[2].detail.contains("Same content"));
         assert_eq!(rows[0].pair(&roots, 1), Some((roots[1].join("different"), roots[0].join("different"))));
         stop.store(true, Ordering::Relaxed);
         assert_eq!(folders(&roots, false, &stop).unwrap_err().kind(), io::ErrorKind::Interrupted);
@@ -291,10 +294,10 @@ mod tests {
         bytes[65536] = 255;
         fs::write(&paths[1], &bytes).unwrap();
         let result = files(&paths, &stop).unwrap();
-        assert!(result.text.is_none() && result.summary.contains("65536: 0x00 / 0xFF"));
+        assert!(result.text.is_none() && result.difference.unwrap().contains("65536  ·  Left: 0x00  ·  Right: 0xFF"));
         fs::write(&paths[0], &bytes).unwrap();
-        assert!(files(&paths, &stop).unwrap().summary.contains("identical"));
+        assert!(files(&paths, &stop).unwrap().difference.is_none());
         fs::write(&paths[1], &bytes[..65536]).unwrap();
-        assert!(files(&paths, &stop).unwrap().summary.contains("65536: 0xFF / EOF"));
+        assert!(files(&paths, &stop).unwrap().difference.unwrap().contains("65536  ·  Left: 0xFF  ·  Right: EOF"));
     }
 }

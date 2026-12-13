@@ -16,14 +16,18 @@ impl App {
         let paths = if folders {
             let tabs = [self.state.tab(PaneId::Left), self.state.tab(PaneId::Right)];
             if tabs.iter().any(|tab| tab.feed || tab.packed.is_some()) {
-                self.status = "Open a folder in both panels first".into();
+                self.status = "To compare folders, open a folder in each panel instead of an archive or search results.".into();
                 return;
             }
             tabs.map(|tab| tab.path.clone())
         } else if let Some(pair) = self.state.marked_pair() {
             pair
         } else {
-            self.show_error("Compare files", "Mark exactly one visible regular file in each panel with Space or Insert.");
+            self.show_error(
+                "Mark one file in each panel",
+                "Press Space or Insert to mark a file. Switch panels with Tab, mark the other file, then press Ctrl+B.\n\n\
+                 Keep both files visible and remove any extra marks. Folders and symbolic links can’t be compared here.",
+            );
             return;
         };
         show_comparison(&self.shell.window, paths, folders, self.state.show_hidden, self.tx.clone());
@@ -58,9 +62,15 @@ fn show_comparison(
         headers.append(&label);
     }
     column.append(&headers);
-    let status = gtk::Label::new(Some("Comparing contents…"));
+    let status = gtk::Label::new(None);
     status.set_xalign(0.0);
     status.set_wrap(true);
+    status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    if folders {
+        message(&status, "Comparing folders…", "Checking names, modification times, sizes and file contents at this level.");
+    } else {
+        message(&status, "Comparing files…", "Checking both files byte by byte.");
+    }
     column.append(&status);
     let close = gtk::Button::with_label("Cancel");
     close.set_halign(gtk::Align::End);
@@ -103,8 +113,8 @@ fn show_comparison(
         match result {
             Ok(Ok(ResultView::Files(diff))) => show_diff(&column, &status, diff),
             Ok(Ok(ResultView::Folders(rows))) => show_folders(&win, &column, &status, roots, rows, tx),
-            Ok(Err(err)) => status.set_text(&format!("Comparison failed: {err}")),
-            Err(_) => status.set_text("Comparison stopped unexpectedly"),
+            Ok(Err(err)) => message(&status, "Couldn’t complete the comparison", &err.to_string()),
+            Err(_) => message(&status, "Comparison stopped unexpectedly", "Close this window and try again."),
         }
         close.set_label("Close");
         column.append(&close);
@@ -117,12 +127,25 @@ enum ResultView {
     Folders(Vec<Difference>),
 }
 
+fn message(label: &gtk::Label, title: &str, detail: &str) {
+    use gtk::glib::markup_escape_text;
+    label.set_markup(&format!("<b>{}</b>\n{}", markup_escape_text(title), markup_escape_text(detail)));
+}
+
 fn show_diff(column: &gtk::Box, status: &gtk::Label, diff: Comparison) {
+    let title = if diff.difference.is_some() { "The files differ" } else { "The files are identical" };
+    let detail = diff.difference.as_deref().unwrap_or("Every byte matches.");
     let Some(text) = diff.text else {
-        status.set_text(&format!("Binary comparison · {}", diff.summary));
+        message(status, title, &format!(
+            "{detail}\nBinary comparison only. The side-by-side view supports UTF-8 text up to 2 MiB and 30,000 lines per file."
+        ));
         return;
     };
-    status.set_text(&format!("{} · − left only / + right only · ␍ CRLF", diff.summary));
+    if diff.difference.is_some() {
+        message(status, title, &format!("{detail}\n−  Left only     +  Right only     ␍  Carriage return"));
+    } else {
+        message(status, title, detail);
+    }
     let panes = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     panes.set_homogeneous(true);
     let vertical = gtk::Adjustment::default();
@@ -150,14 +173,19 @@ fn show_folders(
     tx: relm4::Sender<Msg>,
 ) {
     if rows.is_empty() {
-        status.set_text("No differences at this level. Subfolder contents were not compared.");
+        message(status, "No differences found at this level", "Subfolder contents were not compared.");
         return;
     }
-    status.set_text(&format!(
-        "{} differences · Current level only. Select rows with Ctrl or Shift, then choose a copy direction.",
-        rows.len()
-    ));
-    let labels: Vec<_> = rows.iter().map(|row| format!("{:?}    —    {}", row.name, row.detail)).collect();
+    let count = if rows.len() == 1 { "1 difference".into() } else { format!("{} differences", rows.len()) };
+    message(status, &format!("{count} at this level"),
+        "Select the rows to copy, then choose a direction. Hold Ctrl or Shift to select multiple rows.");
+    let labels: Vec<_> = rows.iter().map(|row| {
+        let name = match row.name.to_str() {
+            Some(name) if !name.contains(char::is_control) => name.to_owned(),
+            _ => format!("{:?}", row.name),
+        };
+        format!("{name}    —    {}", row.detail)
+    }).collect();
     let strings: Vec<_> = labels.iter().map(String::as_str).collect();
     let model = gtk::StringList::new(&strings);
     let selection = gtk::MultiSelection::new(Some(model));
@@ -194,14 +222,19 @@ fn show_folders(
             for (i, row) in rows.iter().enumerate() {
                 if selection.is_selected(i as u32) {
                     let Some(pair) = row.pair(&roots, from) else {
-                        status.set_text(&format!("Cannot copy {} in this direction. Deselect it first.", row.name.display()));
+                        let reason = if row.sources[1 - from] {
+                            "Choose the opposite direction or deselect this row."
+                        } else {
+                            "Deselect this row to copy the other items."
+                        };
+                        message(&status, &format!("Can’t copy “{}”", row.name.display()), &format!("{}. {reason}", row.detail));
                         return;
                     };
                     items.push(pair);
                 }
             }
             if items.is_empty() {
-                status.set_text("Select at least one row to copy.");
+                message(&status, "No rows selected", "Select the items you want to copy, then choose a direction.");
                 return;
             }
             win.close();
