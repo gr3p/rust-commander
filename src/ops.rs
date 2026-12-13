@@ -12,6 +12,8 @@ pub const CHUNK: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Copy,
+    // Synchronize just the panel level. A missing folder is created without its children.
+    Sync,
     Move,
 }
 
@@ -59,9 +61,13 @@ pub fn transfer(
     if let Some((_, dest)) = items.iter().find(|(_, dest)| !targets.insert(dest)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("two items would both become {}", dest.display())));
     }
-    let total = match count_all(items, cancel, progress) {
-        Some(total) => total,
-        None => return Ok(Report { cancelled: true, files: 0 }),
+    let total = if kind == Kind::Sync {
+        items.len() as u64
+    } else {
+        match count_all(items, cancel, progress) {
+            Some(total) => total,
+            None => return Ok(Report { cancelled: true, files: 0 }),
+        }
     };
     let mut done = 0u64;
     let mut policy = Policy::Ask;
@@ -184,6 +190,12 @@ fn one(
 
     let mut target = Target::new(dest)?;
     let existing = &target.existing;
+    if kind == Kind::Sync && is_dir {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::PermissionsExt;
+        fs::DirBuilder::new().mode(meta.permissions().mode() & 0o777).create(dest)?;
+        return bump(done, total, src, progress);
+    }
     if let Some(old) = &existing {
         use std::os::unix::fs::MetadataExt;
         if old.dev() == meta.dev() && old.ino() == meta.ino() {

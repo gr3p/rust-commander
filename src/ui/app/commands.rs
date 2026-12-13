@@ -102,6 +102,10 @@ impl App {
         }
         let tx = sender.input_sender().clone();
         match act {
+            Act::CompareFolders => self.compare_panels(true),
+            Act::CompareFiles => self.compare_panels(false),
+            Act::MarkPattern => self.ask_pattern(true),
+            Act::UnmarkPattern => self.ask_pattern(false),
             Act::Refresh => self.refresh_active(sender),
             Act::View => self.open_viewer(sender),
             Act::Edit => self.open_external(false),
@@ -250,6 +254,12 @@ impl App {
             Act::Mount => self.open_mount(sender),
             Act::Commands => self.toggle_commands(sender),
         }
+    }
+
+    pub(super) fn ask_pattern(&mut self, mark: bool) {
+        self.ask = Some(Ask::Pattern(mark));
+        let title = if mark { "Mark visible files by pattern (* and ?)" } else { "Unmark visible files by pattern (* and ?)" };
+        self.ask_text(title, "*", self.tx.clone());
     }
 
     pub(in crate::ui::app) fn note_row_target(&mut self, pane: usize) {

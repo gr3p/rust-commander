@@ -12,6 +12,7 @@ pub mod encode;
 pub mod sizes;
 pub mod clipboard;
 pub mod commands;
+pub mod compare;
 pub mod config;
 pub mod log;
 pub mod entry;

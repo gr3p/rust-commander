@@ -1257,6 +1257,9 @@ impl App {
         win.set_child(Some(&column));
         win.present();
         entry.grab_focus();
+        if matches!(self.ask, Some(Ask::Pattern(_))) {
+            entry.select_region(0, -1);
+        }
         self.dialog = Some(win);
     }
 

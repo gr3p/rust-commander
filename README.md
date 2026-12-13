@@ -119,6 +119,9 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | --- | --- |
 | Tab | Switch panel |
 | Space / Insert | Mark / mark and move on |
+| + / − | Mark / unmark visible files in the active panel. `*` matches any sequence and `?` one character. Patterns match the whole name, ignoring case. Folders and filtered-out marks are untouched. |
+| Ctrl+B | Compare exactly one marked regular file in each panel, without falling back to the cursor |
+| Ctrl+Shift+B | Compare the two folders and copy selected differences in one direction |
 | Ctrl+Right (left panel), Ctrl+Left (right panel) | Open the folder under the cursor in the other panel |
 | Ctrl+S | Filter, plain text or wildcards such as `*.md` and `edit?.txt` |
 | Ctrl+Shift+S | Search names through all subfolders, also file text, size, date, duplicates and archives |
@@ -218,6 +221,14 @@ The built-in editor refuses to save a file with multiple hard links or a differe
 Settings (F12) has two tabs: General, and Theme and colors. The log is written to `~/.local/state/rust-commander/rust-commander.log`.
 
 Auto column size is on by default and fits the columns to the panel as it is resized. Size, Date and Attr are only as wide as their text, Ext shows at most four characters, and Name gets everything that is left. When a panel is too narrow for that, the columns drop out in the order Attr, Ext, Date and Size, so names keep room. Only when names alone do not fit does the list scroll sideways. Dragging a column header turns auto sizing off and keeps your widths; switch it on again in F12.
+
+### Comparing and synchronizing
+
+**Ctrl+Shift+B** compares the current level of both folders, including dotfiles if Ctrl+H is on. Panel text filters do not restrict this comparison. It shows names present on only one side, newer timestamps, different sizes and byte differences even when size and time match. Links are compared by target, not followed. A missing folder can be created empty. Subfolders are never scanned or copied recursively.
+
+Select rows with Ctrl or Shift and choose **Copy left → right** or **Copy right → left**. Every selected item must exist on the source side. Type conflicts and special files cannot be copied. Existing files use the normal overwrite prompt. Synchronization never deletes unmatched items.
+
+**Ctrl+B** compares one visible marked file per panel. UTF-8 text without NUL bytes up to 2 MiB and 30,000 lines per file is shown side by side with synchronized scrolling and aligned line numbers. `−` and `+` mark changed lines. The byte comparison reports equality or the first differing offset (starting at zero) and byte values, including end-of-file differences. Larger or binary files use just the byte comparison. Escape closes or cancels either comparison.
 
 ### Disk usage
 

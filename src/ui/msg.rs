@@ -35,6 +35,7 @@ pub enum Msg {
     SearchEvent(u64, rust_commander::search::Event),
     Sort(usize, rust_commander::listing::SortKey),
     Submit(String),
+    SyncFiles(Vec<(std::path::PathBuf, std::path::PathBuf)>),
     CancelAsk,
     Hotlist,
     HotlistPick(usize),

@@ -62,6 +62,10 @@ impl Group {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    CompareFolders,
+    CompareFiles,
+    MarkPattern,
+    UnmarkPattern,
     Refresh,
     View,
     Edit,
@@ -161,7 +165,11 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 96] = [
+    pub const ALL: [Act; 100] = [
+        Act::CompareFolders,
+        Act::CompareFiles,
+        Act::MarkPattern,
+        Act::UnmarkPattern,
         Act::Refresh,
         Act::View,
         Act::Edit,
@@ -545,6 +553,10 @@ fn synonyms(act: Act) -> &'static str {
         Act::DiskInfo => "free space capacity size storage volume ledigt utrymme diskutrymme kapacitet",
         Act::DiskUsage => "space size big folders biggest du treemap analyzer ncdu bars storage diskanvändning utrymme storlek stora mappar",
         Act::DiskUsageFollow => "recursive descend folders följ mappar",
+        Act::CompareFolders => "sync synchronize dirs directories jämför kataloger synkronisera mappar",
+        Act::CompareFiles => "diff binary text jämför filer binär",
+        Act::MarkPattern => "select wildcard glob markera mönster",
+        Act::UnmarkPattern => "deselect wildcard glob avmarkera mönster",
         Act::Mount => "network share smb nfs sftp ssh ftp remote usb drive nätverk montera ansluta",
         Act::Commands => "help all menu commands keys shortcuts hjälp alla kommandon genvägar",
     }
@@ -673,6 +685,10 @@ const CATALOG: &[Item] = &[
     Item { act: Act::CopyAs, keys: "Shift+F5", label: "Copy as", group: Group::Files },
     Item { act: Act::Rename, keys: "Shift+F6", label: "Rename", group: Group::Files },
     Item { act: Act::SelectAll, keys: "Ctrl+A", label: "Select all", group: Group::Files },
+    Item { act: Act::MarkPattern, keys: "+", label: "Mark files by pattern", group: Group::Files },
+    Item { act: Act::UnmarkPattern, keys: "-", label: "Unmark files by pattern", group: Group::Files },
+    Item { act: Act::CompareFiles, keys: "Ctrl+B", label: "Compare marked files", group: Group::Files },
+    Item { act: Act::CompareFolders, keys: "Ctrl+Shift+B", label: "Compare and synchronize folders", group: Group::Files },
     Item { act: Act::Properties, keys: "Alt+Enter", label: "Properties", group: Group::Files },
     Item { act: Act::Settings, keys: "F12", label: "Settings", group: Group::Files },
     Item { act: Act::Commands, keys: "F1", label: "Commands", group: Group::Files },

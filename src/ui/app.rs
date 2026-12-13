@@ -27,6 +27,7 @@ use super::shell::{self, Shell};
 mod audio;
 mod audio_smoke;
 mod commands;
+mod compare;
 mod disk;
 mod diskusage;
 mod jobs;
@@ -44,6 +45,7 @@ mod watch;
 
 // Targets are taken when the dialog opens, so a cursor move or a click behind it changes nothing.
 enum Ask {
+    Pattern(bool),
     Copy(Vec<PathBuf>),
     Move(Vec<PathBuf>),
     CopyAs(PathBuf),
@@ -833,6 +835,7 @@ impl App {
             Msg::UsageTimer(serial) => self.on_usage_timer(serial),
             Msg::UsageCancel(serial) => self.cancel_usage_serial(serial),
             Msg::UsageGo(pane, remember, follow) => self.usage_go(pane, remember, follow, &sender),
+            Msg::SyncFiles(items) => self.spawn_transfer(items, Kind::Sync, &sender),
             Msg::DrivesChanged => self.refresh_drives(sender),
             Msg::DriveStatus(text) => self.status = text,
             Msg::Status(text) => self.status = text,
@@ -1023,6 +1026,7 @@ impl App {
                     }
                 }
                 Key::h | Key::H => self.toggle_hidden(),
+                Key::b | Key::B => self.compare_panels(shift),
                 Key::i | Key::I => self.show_disk_info(None, sender),
                 Key::u | Key::U => self.toggle_usage(sender),
                 // Ctrl held: U then R turns on follow. R alone does too.
@@ -1106,6 +1110,8 @@ impl App {
             return;
         }
         match key {
+            Key::plus | Key::KP_Add => self.ask_pattern(true),
+            Key::minus | Key::KP_Subtract => self.ask_pattern(false),
             Key::F2 => self.refresh_active(sender),
             Key::F3 => self.open_viewer(sender),
             Key::F4 => self.on_fkey(4, shift, sender),
@@ -1284,6 +1290,16 @@ impl App {
         let ask = self.ask.take();
         self.close_dialog();
         match ask {
+            Some(Ask::Pattern(mark)) => {
+                if text.is_empty() {
+                    self.status = "Enter a file pattern".into();
+                    return;
+                }
+                let count = self.state.mark_pattern(&text, mark);
+                self.touch(self.state.active);
+                let action = if mark { "Marked" } else { "Unmarked" };
+                self.status = format!("{action} {count} {}", if count == 1 { "file" } else { "files" });
+            }
             Some(Ask::Copy(sources)) => {
                 let items = jobs::items_into(sources, &self.target_dir(&text));
                 self.spawn_transfer(items, Kind::Copy, sender);
@@ -2240,6 +2256,20 @@ impl App {
         }
         let left = self.state.tab(PaneId::Left).path.clone();
         let right = self.state.tab(PaneId::Right).path.clone();
+        let previous_status = self.status.clone();
+        for (key, marked) in [(Key::plus, true), (Key::KP_Subtract, false)] {
+            self.on_key(key, ModifierType::empty(), sender);
+            if !matches!(self.ask, Some(Ask::Pattern(mark)) if mark == marked) {
+                errors.push("pattern shortcut did not open the expected dialog".into());
+                break;
+            }
+            self.on_submit("note.???", sender);
+            self.sync();
+            if self.state.tab(PaneId::Left).marked.contains(&left.join("note.txt")) != marked {
+                errors.push("pattern shortcut did not update the active pane".into());
+            }
+        }
+        self.status = previous_status;
         if self.shell.panes[0].path.text().as_str() != left.display().to_string() {
             errors.push("left path".into());
         }

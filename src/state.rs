@@ -389,6 +389,38 @@ impl AppState {
         self.toggle_at_cursor(true);
     }
 
+    pub fn mark_pattern(&mut self, pattern: &str, mark: bool) -> usize {
+        let pattern: Vec<_> = pattern.to_lowercase().chars().collect();
+        let id = self.active;
+        let visible = self.visible(id);
+        let tab = self.tab_mut(id);
+        let mut changed = 0;
+        for i in visible {
+            let entry = &tab.entries[i];
+            if entry.is_dir() || !listing::wildcard_match(&pattern, &entry.name.to_lowercase()) {
+                continue;
+            }
+            let path = Self::entry_mark(tab, entry);
+            changed += usize::from(if mark { tab.marked.insert(path) } else { tab.marked.remove(&path) });
+        }
+        changed
+    }
+
+    pub fn marked_pair(&self) -> Option<[PathBuf; 2]> {
+        let marked = |id| {
+            let tab = self.tab(id);
+            if tab.packed.is_some() || tab.marked.len() != 1 {
+                return None;
+            }
+            let path = tab.marked.iter().next()?;
+            self.visible(id).into_iter().any(|i| {
+                let e = &tab.entries[i];
+                !e.is_dir() && !e.is_symlink() && Self::entry_mark(tab, e) == *path
+            }).then(|| path.clone())
+        };
+        Some([marked(PaneId::Left)?, marked(PaneId::Right)?])
+    }
+
     // First press marks every visible row except `..`. When those are already
     // marked, the next press clears the whole set, including filtered rows.
     pub fn toggle_visible_marks(&mut self) -> bool {
@@ -725,6 +757,31 @@ mod tests {
         assert!(state.selected_paths(id).is_empty());
         state.move_cursor(1);
         assert_eq!(state.selected_paths(id), [PathBuf::from("/left/b.rs")]);
+    }
+
+    #[test]
+    fn pattern_marks_only_visible_files_and_diff_never_uses_the_cursor() {
+        let mut state = AppState::new("/left".into(), "/right".into());
+        let (left, right) = (PaneId::Left, PaneId::Right);
+        let mut hidden = file(".a.txt");
+        hidden.flags |= crate::entry::HIDDEN;
+        state.tab_mut(left).entries = vec![Entry::dotdot(), dir("d.txt"), file("Ö.TXT"), file("other.txt"), hidden];
+        state.tab_mut(right).entries = vec![file("test")];
+        state.pane_mut(left).filter = "ö".into();
+        assert_eq!(state.mark_pattern("*.txt", true), 1);
+        state.pane_mut(left).filter.clear();
+        assert_eq!(state.mark_pattern("?.txt", true), 0);
+        state.set_cursor(1);
+        assert!(state.marked_pair().is_none());
+        state.active = right;
+        assert_eq!(state.mark_pattern("*", true), 1);
+        assert_eq!(state.marked_pair(), Some([PathBuf::from("/left/Ö.TXT"), PathBuf::from("/right/test")]));
+        state.active = left;
+        assert_eq!(state.mark_pattern("*", true), 1);
+        assert!(state.marked_pair().is_none());
+        state.pane_mut(left).filter = "other".into();
+        assert_eq!(state.mark_pattern("*", false), 1);
+        assert!(state.tab(left).marked.contains(Path::new("/left/Ö.TXT")));
     }
 
     #[test]
