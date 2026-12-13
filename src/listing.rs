@@ -119,14 +119,38 @@ fn candidates(entries: &[Entry], show_hidden: bool) -> impl Iterator<Item = (usi
     entries.iter().enumerate().filter(move |(_, e)| e.name.as_ref() != ".." && (show_hidden || !e.is_hidden()))
 }
 
+pub(crate) enum NameFilter {
+    Contains(String),
+    SingleStar(String, String),
+    Wildcard(Vec<char>),
+}
+
+impl NameFilter {
+    pub(crate) fn new(filter: String) -> Self {
+        if !filter.contains('?') {
+            let Some((start, end)) = filter.split_once('*') else { return Self::Contains(filter) };
+            if !end.contains('*') {
+                return Self::SingleStar(start.into(), end.into());
+            }
+        }
+        Self::Wildcard(filter.chars().collect())
+    }
+
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Contains(text) => text.is_empty() || name.contains(text),
+            Self::SingleStar(start, end) => name.strip_prefix(start).is_some_and(|rest| rest.ends_with(end)),
+            Self::Wildcard(pattern) => wildcard_match(pattern, name),
+        }
+    }
+}
+
 fn matching<'a>(entries: &'a [Entry], show_hidden: bool, filter: &str) -> impl Iterator<Item = (usize, String)> + 'a {
-    let filter = filter.to_lowercase();
-    let pattern = (filter.contains('*') || filter.contains('?')).then(|| filter.chars().collect::<Vec<_>>());
+    let filter = NameFilter::new(filter.to_lowercase());
     // Lowercased once per entry, not twice per comparison.
     candidates(entries, show_hidden).filter_map(move |(i, e)| {
         let name = e.name.to_lowercase();
-        let keep = filter.is_empty() || pattern.as_ref().map_or_else(|| name.contains(&filter), |pattern| wildcard_match(pattern, &name));
-        keep.then_some((i, name))
+        filter.matches(&name).then_some((i, name))
     })
 }
 
@@ -176,30 +200,39 @@ pub fn visible_indices(
 
 // `*` and `?` match the whole name; the pattern and name are compared as given, so lowercase both for a case-blind match.
 pub fn wildcard_match(pattern: &[char], name: &str) -> bool {
-    let name: Vec<char> = name.chars().collect();
-    let (mut pattern_pos, mut name_pos) = (0, 0);
-    let (mut star, mut retry_pos) = (None, 0);
-    while name_pos < name.len() {
+    // The part after the last star must match the end, without backtracking.
+    let mut chars = name.chars();
+    let mut pattern = pattern;
+    while let Some((&tail, rest)) = pattern.split_last() {
+        if tail == '*' {
+            break;
+        }
+        let Some(c) = chars.next_back() else { return false };
+        if tail != '?' && tail != c {
+            return false;
+        }
+        pattern = rest;
+    }
+    let mut retry = None;
+    while !chars.as_str().is_empty() {
         // `*` is checked first, so a `*` in the name cannot use it up as a literal.
-        if pattern.get(pattern_pos) == Some(&'*') {
-            star = Some(pattern_pos);
-            pattern_pos += 1;
-            retry_pos = name_pos;
-        } else if pattern_pos < pattern.len() && (pattern[pattern_pos] == '?' || pattern[pattern_pos] == name[name_pos]) {
-            pattern_pos += 1;
-            name_pos += 1;
-        } else if let Some(star_pos) = star {
-            retry_pos += 1;
-            name_pos = retry_pos;
-            pattern_pos = star_pos + 1;
+        if let Some(rest) = pattern.strip_prefix(&['*']) {
+            if rest.is_empty() {
+                return true;
+            }
+            pattern = rest;
+            retry = Some((rest, chars.clone()));
+        } else if pattern.first().is_some_and(|&p| chars.next().is_some_and(|c| p == '?' || p == c)) {
+            pattern = &pattern[1..];
+        } else if let Some((rest, start)) = &mut retry {
+            start.next();
+            chars = start.clone();
+            pattern = rest;
         } else {
             return false;
         }
     }
-    while pattern.get(pattern_pos) == Some(&'*') {
-        pattern_pos += 1;
-    }
-    pattern_pos == pattern.len()
+    pattern.iter().all(|&p| p == '*')
 }
 
 fn cmp_entries(a: &Entry, a_low: &str, b: &Entry, b_low: &str, sort: SortKey, ascending: bool) -> std::cmp::Ordering {
@@ -498,6 +531,22 @@ mod tests {
 
     fn hit(pattern: &str, name: &str) -> bool {
         wildcard_match(&pattern.chars().collect::<Vec<_>>(), name)
+    }
+
+    #[test]
+    fn single_star_does_not_allow_overlapping_prefix_and_suffix() {
+        let filter = super::NameFilter::new("åb*bö".into());
+        assert!(!filter.matches("åbö"));
+        assert!(filter.matches("åbbö"));
+        assert!(filter.matches("åb123bö"));
+    }
+
+    #[test]
+    fn wildcard_backtracks_by_unicode_character_before_a_fixed_suffix() {
+        assert!(hit("*å?b*.txt", "åååöbar.txt"));
+        assert!(hit("**?.txt", "ö.txt"));
+        assert!(!hit("*å?b*.txt", "åb.txt"));
+        assert!(!hit("a*?.txt", "a.txt"));
     }
 
     #[test]

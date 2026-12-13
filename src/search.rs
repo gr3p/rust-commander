@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
+use crate::listing::NameFilter;
 
 #[derive(Debug)]
 pub struct Options {
@@ -39,8 +40,7 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
         run_duplicates(&options, &cancelled, &stop, &mut emit);
         return;
     }
-    let needle = fold(&options.query, options.case_sensitive);
-    let pattern = (needle.contains('*') || needle.contains('?')).then(|| needle.chars().collect::<Vec<_>>());
+    let filter = NameFilter::new(fold(&options.query, options.case_sensitive));
     let text_needle = if options.case_sensitive { options.text.clone() } else { options.text.to_lowercase() };
     let mut stack = vec![options.root.clone()];
     let mut errors = 0;
@@ -85,22 +85,22 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
             if kind.is_dir() && options.recursive {
                 stack.push(path.clone());
             }
-            let name_ok = name_matches(&name, &needle, pattern.as_deref(), options.case_sensitive);
-            let meta_ok = meta_ok(&path, &options);
-            if !meta_ok {
+            let name_ok = name_matches(&name, &filter, &options);
+            let search_archive = options.in_archives && kind.is_file() && crate::archive::is_archive(&path);
+            if (!name_ok && !search_archive) || !meta_ok(&path, &options) {
                 continue;
             }
             if kind.is_dir() || kind.is_symlink() {
-                if options.files_only || !options.text.is_empty() || !name_ok {
+                if options.files_only || !options.text.is_empty() {
                     continue;
                 }
                 push_match(&mut matches, &mut emit, path, &mut found);
                 continue;
             }
             // Opening a FIFO or device would block.
-            let content_ok = options.text.is_empty() || kind.is_file() && file_contains(&path, text_needle.as_bytes(), !options.case_sensitive, &cancelled, &stop);
-            let mut hit = name_ok && content_ok;
-            if !hit && options.in_archives && kind.is_file() && crate::archive::is_archive(&path) && seen_archives.insert(path.clone()) {
+            let mut hit = name_ok && (options.text.is_empty()
+                || kind.is_file() && file_contains(&path, text_needle.as_bytes(), !options.case_sensitive, &cancelled, &stop));
+            if !hit && search_archive && seen_archives.insert(path.clone()) {
                 match crate::archive::archive_hit(&path, &options.query, &options.text, options.case_sensitive, &|| cancelled(&stop)) {
                     Ok(true) => hit = true,
                     Ok(false) => {}
@@ -122,8 +122,7 @@ pub fn run(options: Options, cancelled: impl Fn() -> bool, mut emit: impl FnMut(
 }
 
 fn run_duplicates(options: &Options, cancelled: &impl Fn(&AtomicBool) -> bool, stop: &AtomicBool, emit: &mut impl FnMut(Event)) {
-    let needle = fold(&options.query, options.case_sensitive);
-    let pattern = (needle.contains('*') || needle.contains('?')).then(|| needle.chars().collect::<Vec<_>>());
+    let filter = NameFilter::new(fold(&options.query, options.case_sensitive));
     let mut stack = vec![options.root.clone()];
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut errors = 0;
@@ -162,7 +161,7 @@ fn run_duplicates(options: &Options, cancelled: &impl Fn(&AtomicBool) -> bool, s
             if !kind.is_file() {
                 continue;
             }
-            if !name_matches(&name, &needle, pattern.as_deref(), options.case_sensitive) || !meta_ok(&path, options) {
+            if !name_matches(&name, &filter, options) || !meta_ok(&path, options) {
                 continue;
             }
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -222,15 +221,8 @@ fn fold(text: &str, case_sensitive: bool) -> String {
     if case_sensitive { text.to_string() } else { text.to_lowercase() }
 }
 
-fn name_matches(name: &str, needle: &str, pattern: Option<&[char]>, case_sensitive: bool) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let shown = if case_sensitive { name.to_string() } else { name.to_lowercase() };
-    match pattern {
-        Some(pattern) => crate::listing::wildcard_match(pattern, &shown),
-        None => shown.contains(needle),
-    }
+fn name_matches(name: &str, filter: &NameFilter, options: &Options) -> bool {
+    options.query.is_empty() || if options.case_sensitive { filter.matches(name) } else { filter.matches(&name.to_lowercase()) }
 }
 
 fn meta_ok(path: &Path, options: &Options) -> bool {
@@ -376,6 +368,23 @@ mod tests {
             }
         });
         found
+    }
+
+    #[test]
+    fn name_filter_keeps_matching_files_inside_otherwise_unmatched_archives() {
+        use std::io::Write;
+        let (dir, mut options) = base("archive-filter");
+        let archive = dir.join("bundle.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("sub/report.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"needle").unwrap();
+        zip.finish().unwrap();
+        fs::write(dir.join("other.log"), "needle").unwrap();
+        options.query = "*.txt".into();
+        options.text = "needle".into();
+        options.in_archives = true;
+        assert_eq!(hits(options), vec![archive]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
