@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -52,28 +53,66 @@ pub fn supported(path: &Path) -> bool {
         | ImageFormat::Bmp | ImageFormat::Gif | ImageFormat::Tiff))
 }
 
-fn still_image(file: &mut BufReader<File>, format: ImageFormat) -> Result<(), Box<dyn std::error::Error>> {
-    let multiple = match format {
-        ImageFormat::Png => png::PngDecoder::with_limits(&mut *file, imageview::limits())?.is_apng()?,
-        ImageFormat::WebP => WebPDecoder::new(&mut *file)?.has_animation(),
-        ImageFormat::Tiff => tiff::decoder::Decoder::new(&mut *file)?.more_images(),
-        ImageFormat::Gif => {
-            let mut gif = GifDecoder::new(&mut *file)?;
-            gif.set_limits(imageview::limits())?;
-            let mut frames = gif.into_frames();
-            frames.next().ok_or("Empty GIF")??;
-            frames.next().transpose()?.is_some()
-        }
-        _ => return Ok(()),
-    };
-    if multiple {
-        return Err("Animated or multi-page image. Only still images are supported.".into());
-    }
-    file.rewind()?;
-    Ok(())
+struct Decoded {
+    image: DynamicImage,
+    exif: Option<Vec<u8>>,
+    icc: Option<Vec<u8>>,
 }
 
-fn encode(path: &Path, options: Options) -> Result<(Metadata, bool, Vec<u8>), Box<dyn std::error::Error>> {
+fn decode(mut file: BufReader<File>, format: ImageFormat, webp: bool) -> Result<Decoded, Box<dyn std::error::Error>> {
+    const MULTIPLE: &str = "Animated or multi-page image. Only still images are supported.";
+    let mut limits = imageview::limits();
+    if webp {
+        limits.max_image_width = Some(16_383);
+        limits.max_image_height = Some(16_383);
+    }
+    let mut decoder: Box<dyn ImageDecoder> = match format {
+        ImageFormat::Png => {
+            let png = png::PngDecoder::with_limits(file, limits.clone())?;
+            if png.is_apng()? { return Err(MULTIPLE.into()); }
+            Box::new(png)
+        }
+        ImageFormat::WebP => {
+            let webp = WebPDecoder::new(file)?;
+            if webp.has_animation() { return Err(MULTIPLE.into()); }
+            Box::new(webp)
+        }
+        ImageFormat::Tiff => {
+            if tiff::decoder::Decoder::new(&mut file)?.more_images() { return Err(MULTIPLE.into()); }
+            file.rewind()?;
+            Box::new(image::codecs::tiff::TiffDecoder::new(file)?)
+        }
+        ImageFormat::Gif => {
+            let mut gif = GifDecoder::new(file)?;
+            limits.reserve(gif.total_bytes())?;
+            gif.set_limits(limits)?;
+            let icc = gif.icc_profile()?;
+            let mut frames = gif.into_frames();
+            let frame = frames.next().ok_or("Empty GIF")??;
+            if frames.next().transpose()?.is_some() { return Err(MULTIPLE.into()); }
+            return Ok(Decoded { image: DynamicImage::ImageRgba8(frame.into_buffer()), exif: None, icc });
+        }
+        ImageFormat::Jpeg => Box::new(image::codecs::jpeg::JpegDecoder::new(file)?),
+        ImageFormat::Bmp => Box::new(image::codecs::bmp::BmpDecoder::new(file)?),
+        _ => return Err("Unsupported file type.".into()),
+    };
+    let (width, height) = decoder.dimensions();
+    limits.reserve(decoder.total_bytes())?;
+    if webp && !matches!(decoder.color_type(), image::ColorType::Rgb8 | image::ColorType::Rgba8) {
+        limits.reserve_buffer(width, height, image::ColorType::Rgba8)?;
+    }
+    decoder.set_limits(limits)?;
+    let exif = decoder.exif_metadata()?;
+    let icc = decoder.icc_profile()?;
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    if exif.is_none() {
+        image.apply_orientation(orientation);
+    }
+    Ok(Decoded { image, exif, icc })
+}
+
+fn encode(path: &Path, options: Options, cancelled: &impl Fn() -> bool) -> Result<(Metadata, bool, Vec<u8>), Box<dyn std::error::Error>> {
     if !supported(path) {
         return Err("Unsupported file type.".into());
     }
@@ -87,36 +126,22 @@ fn encode(path: &Path, options: Options) -> Result<(Metadata, bool, Vec<u8>), Bo
     if format != ImageFormat::from_path(path)? {
         return Err("The image data doesn’t match a supported file extension.".into());
     }
-    let convert = format != ImageFormat::WebP && (options.webp || !matches!(format, ImageFormat::Jpeg | ImageFormat::Png));
-    let mut input = reader.into_inner();
-    still_image(&mut input, format)?;
-    let mut reader = ImageReader::with_format(input, format);
-    reader.limits(imageview::limits());
-    let mut decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    let mut limits = imageview::limits();
-    limits.reserve(decoder.total_bytes())?;
-    if convert || format == ImageFormat::WebP {
-        if width > 16_383 || height > 16_383 {
-            return Err("WebP supports at most 16,383 pixels per side.".into());
-        }
-        if decoder.color_type() != image::ColorType::Rgba8 {
-            limits.reserve_buffer(width, height, image::ColorType::Rgba8)?;
-        }
-    }
-    decoder.set_limits(limits)?;
-    let exif = decoder.exif_metadata()?;
-    let icc = decoder.icc_profile()?;
-    let orientation = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    if exif.is_none() {
-        image.apply_orientation(orientation);
+    let webp = options.webp || !matches!(format, ImageFormat::Jpeg | ImageFormat::Png);
+    let Decoded { image, exif, icc } = decode(reader.into_inner(), format, webp)?;
+    if cancelled() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let mut bytes = Vec::new();
-    if convert || format == ImageFormat::WebP {
-        let rgba = image.into_rgba8();
-        let encoded = webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height())
-            .encode_simple(false, options.quality.into()).map_err(|err| format!("WebP encoding failed: {err:?}"))?;
+    if webp {
+        let quality = options.quality.into();
+        let encoded = match image {
+            DynamicImage::ImageRgb8(rgb) => webp::Encoder::from_rgb(&rgb, rgb.width(), rgb.height()).encode_simple(false, quality),
+            other => {
+                let rgba = other.into_rgba8();
+                webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height()).encode_simple(false, quality)
+            }
+        };
+        let encoded = encoded.map_err(|err| format!("WebP encoding failed: {err:?}"))?;
         if exif.is_some() || icc.is_some() {
             let mut webp = img_parts::webp::WebP::from_bytes(encoded.to_vec().into())?;
             webp.set_icc_profile(icc.map(Into::into));
@@ -133,7 +158,7 @@ fn encode(path: &Path, options: Options) -> Result<(Metadata, bool, Vec<u8>), Bo
         let encoder = png::PngEncoder::new_with_quality(&mut bytes, png::CompressionType::Level(level), png::FilterType::Adaptive);
         write_image(&image, encoder, icc, exif)?;
     }
-    Ok((original, convert, bytes))
+    Ok((original, webp && format != ImageFormat::WebP, bytes))
 }
 
 fn write_image(image: &DynamicImage, mut encoder: impl ImageEncoder, icc: Option<Vec<u8>>, exif: Option<Vec<u8>>) -> image::ImageResult<()> {
@@ -154,10 +179,14 @@ impl Preview {
         let mut preview = Self { scratch: tempfile::tempfile()?, items: Vec::new(), details: Vec::new(), before: 0, after: 0 };
         for path in paths {
             if cancelled() {
-                break;
+                return Err(io::ErrorKind::Interrupted.into());
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let (original, converted, bytes) = match encode(path, options) {
+            let result = encode(path, options, &cancelled);
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let (original, converted, bytes) = match result {
                 Ok(result) => result,
                 Err(err) => {
                     preview.details.push(PreviewRow { name, result: Err(err.to_string()) });
@@ -165,9 +194,6 @@ impl Preview {
                 }
             };
             let len = bytes.len() as u64;
-            if cancelled() {
-                break;
-            }
             let result = Ok(Measurement { before: original.len(), after: len, converted });
             preview.details.push(PreviewRow { name, result });
             if len >= original.len() {
@@ -192,15 +218,17 @@ impl Preview {
     pub fn save(mut self, replace: bool, cancelled: impl Fn() -> bool) -> (usize, Vec<String>) {
         let mut saved = 0;
         let mut details = Vec::new();
+        let mut names = HashMap::new();
         for item in self.items {
             if cancelled() {
                 break;
             }
-            match item.publish(&mut self.scratch, replace && !item.converted, &cancelled) {
+            match item.publish(&mut self.scratch, replace && !item.converted, &mut names, &cancelled) {
                 Ok(path) => {
                     saved += 1;
                     details.push(format!("Saved {}", path.display()));
                 }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted && cancelled() => break,
                 Err(err) => details.push(format!("Couldn’t save {}: {err}", item.path.display())),
             }
         }
@@ -209,7 +237,7 @@ impl Preview {
 }
 
 impl Item {
-    fn publish(&self, scratch: &mut File, replace: bool, cancelled: &impl Fn() -> bool) -> io::Result<PathBuf> {
+    fn publish(&self, scratch: &mut File, replace: bool, names: &mut HashMap<PathBuf, usize>, cancelled: &impl Fn() -> bool) -> io::Result<PathBuf> {
         let mut dest = self.path.clone();
         let target = if replace {
             if self.original.nlink() > 1 || self.original.uid() != unsafe { libc::geteuid() } {
@@ -219,8 +247,18 @@ impl Item {
         } else {
             let mut name = self.path.file_stem().unwrap_or_default().to_owned();
             name.push("-compressed.");
-            name.push(if self.converted { std::ffi::OsStr::new("webp") } else { self.path.extension().unwrap_or_default() });
+            let ext = if self.converted { std::ffi::OsStr::new("webp") } else { self.path.extension().unwrap_or_default() };
+            name.push(ext);
             dest.set_file_name(name);
+            // Count planned outputs, not files on disk. An existing copy must still be reported.
+            let number = names.entry(dest.clone()).or_default();
+            *number += 1;
+            if *number > 1 {
+                let mut numbered = dest.file_stem().unwrap_or_default().to_owned();
+                numbered.push(format!("-{number}."));
+                numbered.push(ext);
+                dest.set_file_name(numbered);
+            }
             ops::Target::new_copy(&dest)?
         };
         ops::require_unchanged(&self.path, &self.original)?;
@@ -238,7 +276,7 @@ impl Item {
             return Err(err);
         }
         if cancelled() {
-            return Err(io::Error::other("Cancelled"));
+            return Err(io::ErrorKind::Interrupted.into());
         }
         ops::require_unchanged(&self.path, &self.original)?;
         target.commit(&partial)?;
@@ -255,6 +293,42 @@ mod tests {
 
     fn pixels() -> RgbaImage {
         RgbaImage::from_fn(160, 120, |x, y| Rgba([x as u8, y as u8, (x * y) as u8, if x < 5 { 0 } else { 255 }]))
+    }
+
+    #[test]
+    fn same_stem_copies_are_numbered_only_within_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["photo.bmp", "photo.tiff", "photo.gif"].map(|name| dir.path().join(name));
+        for path in &paths {
+            pixels().save(path).unwrap();
+        }
+        let first = dir.path().join("photo-compressed.webp");
+        let second = dir.path().join("photo-compressed-2.webp");
+        let third = dir.path().join("photo-compressed-3.webp");
+        fs::write(&second, b"existing").unwrap();
+        let (saved, details) = Preview::build(&paths, DEFAULT, || false).unwrap().save(true, || false);
+        assert_eq!(saved, 2, "{details:?}");
+        assert!(details[1].contains("already exists"));
+        assert_eq!(fs::read(&second).unwrap(), b"existing");
+        assert!(first.is_file() && third.is_file());
+        assert!(!dir.path().join("photo-compressed-4.webp").exists());
+        let retry = Preview::build(&paths[..1], DEFAULT, || false).unwrap();
+        assert_eq!(retry.save(false, || false).0, 0);
+    }
+
+    #[test]
+    fn cancelled_preview_does_not_offer_a_partial_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["one.bmp", "two.bmp"].map(|name| dir.path().join(name));
+        for path in &paths {
+            pixels().save(path).unwrap();
+        }
+        let calls = std::cell::Cell::new(0);
+        let preview = Preview::build(&paths, DEFAULT, || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 3
+        });
+        assert!(matches!(preview, Err(err) if err.kind() == io::ErrorKind::Interrupted));
     }
 
     #[test]
@@ -317,6 +391,11 @@ mod tests {
         let preview = || Preview::build(std::slice::from_ref(&path), DEFAULT, || false).unwrap();
         let original = fs::read(&path).unwrap();
         assert_eq!(preview().save(true, || true).0, 0);
+        let started = std::cell::Cell::new(false);
+        let (saved, details) = preview().save(true, || started.replace(true));
+        assert_eq!(saved, 0);
+        assert!(details.is_empty());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(preview().save(false, || false).0, 1);
         let dest = dir.path().join("test-compressed.png");
         assert_eq!(image::open(&dest).unwrap().into_rgba8(), image);
@@ -340,7 +419,7 @@ mod tests {
         drop(gif);
         fs::write(&paths[1], b"bad").unwrap();
         RgbaImage::new(1, 1).save(&paths[2]).unwrap();
-        let (_, _, compressed) = encode(&paths[2], DEFAULT).unwrap();
+        let (_, _, compressed) = encode(&paths[2], DEFAULT, &|| false).unwrap();
         fs::write(&paths[2], compressed).unwrap();
         let preview = Preview::build(&paths, DEFAULT, || false).unwrap();
         assert_eq!(preview.count(), 0, "{:?}", preview.details);

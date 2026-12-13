@@ -229,7 +229,7 @@ Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl
 
 JPEG and WebP use lossy compression. PNG stays lossless; the slider changes compression effort. BMP, still GIF and single-page TIFF are converted to WebP. You can also choose WebP for the whole selection. Image dimensions are preserved, as are EXIF and ICC profiles where supported. Other metadata may be lost. Animated images, multi-page TIFFs and inputs over 48 MiB are skipped.
 
-**Create copies** is the default. Copies go beside the source as `name-compressed.ext` and never overwrite existing files. **Replace originals** is permanent and applies only when the format stays the same. A format change always creates a copy. Escape cancels pending work; files already saved remain in place.
+**Create copies** is the default. Copies go beside the source as `name-compressed.ext`. If several images in the same batch would produce the same name, the next copies get `-2`, `-3` and so on. A file already on disk is never overwritten or numbered around: that copy is reported as a conflict. **Replace originals** is permanent and applies only when the format stays the same. A format change always creates a copy. Escape cancels pending work; files already saved remain in place.
 
 ### Comparing and synchronizing
 

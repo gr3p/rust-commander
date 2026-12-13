@@ -177,12 +177,29 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
         if let Some(ui) = weak.upgrade() { ui.summary(); }
     });
     let weak = Rc::downgrade(&ui);
-    shell::on_click(&ui.ok, move || {
-        if let Some(ui) = weak.upgrade() { ui.save(tx.clone()); }
+    ui.ok.connect_clicked(move |button| {
+        let Some(ui) = weak.upgrade() else { return };
+        if !button.is_sensitive() { return; }
+        // Freeze the approved settings before the button flash, not after it.
+        button.set_sensitive(false);
+        ui.quality.set_sensitive(false);
+        ui.format.set_sensitive(false);
+        ui.copy.set_sensitive(false);
+        ui.replace.set_sensitive(false);
+        let tx = tx.clone();
+        shell::blink_then(button.upcast_ref(), move || {
+            if ui.ok.is_mapped() && ui.generation.load(Ordering::Relaxed) != u64::MAX {
+                ui.save(tx);
+            }
+        });
     });
     let weak = win.downgrade();
-    shell::on_click(&ui.close, move || {
-        if let Some(win) = weak.upgrade() { win.close(); }
+    let generation = ui.generation.clone();
+    ui.close.connect_clicked(move |button| {
+        generation.store(u64::MAX, Ordering::Relaxed);
+        if let Some(win) = weak.upgrade() {
+            shell::blink_then(button.upcast_ref(), move || win.close());
+        }
     });
     let weak = win.downgrade();
     shell::on_escape(&win, move || {
@@ -200,6 +217,9 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
 
 impl Dialog {
     fn update(self: &Rc<Self>) {
+        if self.generation.load(Ordering::Relaxed) == u64::MAX {
+            return;
+        }
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.preview.take();
         self.ok.set_sensitive(false);
@@ -215,7 +235,10 @@ impl Dialog {
             loop {
                 let id = ui.generation.load(Ordering::Relaxed);
                 if id == u64::MAX { return; }
-                gtk::glib::timeout_future(Duration::from_millis(250)).await;
+                // Only slider and format changes need debouncing.
+                if id != 1 {
+                    gtk::glib::timeout_future(Duration::from_millis(250)).await;
+                }
                 if id != ui.generation.load(Ordering::Relaxed) { continue; }
                 let options = Options { quality: ui.quality.value().round() as u8, webp: ui.format.selected() == 1 };
                 let paths = ui.paths.clone();
@@ -292,10 +315,6 @@ impl Dialog {
         let Some(preview) = self.preview.take() else { return };
         let count = preview.count();
         let replace = self.replace.is_active();
-        self.quality.set_sensitive(false);
-        self.format.set_sensitive(false);
-        self.copy.set_sensitive(false);
-        self.replace.set_sensitive(false);
         self.ok.set_visible(false);
         row::set_dot_spin(&self.wait, true);
         self.status.set_text("Saving images…");
@@ -311,7 +330,8 @@ impl Dialog {
                         .left_margin(8).right_margin(8).top_margin(8).bottom_margin(8).pixels_below_lines(4).build();
                     log.buffer().set_text(&details.join("\n"));
                     ui.scroll.set_child(Some(&log));
-                    format!("Image Compress: saved {saved} of {count}. Skipped in preview: {}.", ui.paths.len() - count)
+                    let action = if ui.generation.load(Ordering::Relaxed) == u64::MAX && saved < count { "cancelled, saved" } else { "saved" };
+                    format!("Image Compress: {action} {saved} of {count}. Skipped in preview: {}.", ui.paths.len() - count)
                 }
                 Err(_) => "Saving stopped unexpectedly. Check the output files before retrying.".into(),
             };
@@ -327,7 +347,7 @@ impl Dialog {
 #[ignore = "requires a graphical session"]
 fn compress_window_previews_before_saving() {
     gtk::init().unwrap();
-    shell::set_flash_enabled(false);
+    shell::set_flash_enabled(true);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("photo.bmp");
     image::RgbImage::new(120, 90).save(&path).unwrap();
@@ -368,6 +388,8 @@ fn compress_window_previews_before_saving() {
     wait(&|| ok.is_sensitive());
     assert!(!dest.exists());
     ok.emit_clicked();
+    assert!(!quality.is_sensitive());
+    assert!(!ok.is_sensitive());
     wait(&|| close.label().as_deref() == Some("Close"));
     assert!(matches!(rx.recv_sync(), Some(Msg::ImagesSaved(_))));
     assert_eq!(image::image_dimensions(dest).unwrap(), (120, 90));
