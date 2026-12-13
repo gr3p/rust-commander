@@ -59,7 +59,7 @@ pub struct Snapshot {
     pub open: Vec<bool>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub children: Arc<[Child]>,
     pub bytes: Vec<u64>,
@@ -160,7 +160,7 @@ fn scan_root(opts: &Options, cancelled: &impl Fn() -> bool) -> io::Result<Option
     scan.dirs.insert((meta.dev(), meta.ino()));
     for entry in fs::read_dir(&opts.root)? {
         scan.entries += 1;
-        if scan.entries % CHECK_EVERY == 0 && cancelled() {
+        if cancelled() {
             return Ok(None);
         }
         let Ok(entry) = entry else {
@@ -411,38 +411,18 @@ pub fn run(
     cancelled: &(impl Fn() -> bool + Sync),
     progress: &mut dyn FnMut(&Snapshot),
 ) -> io::Result<Report> {
+    if cancelled() {
+        return Ok(Report { cancelled: true, ..Report::default() });
+    }
     let meta = fs::symlink_metadata(&opts.root)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "symlink"));
     }
     if !meta.is_dir() {
-        let total = weigh(&meta, opts.mode);
-        return Ok(Report {
-            children: Arc::from(Vec::new()),
-            bytes: Vec::new(),
-            total,
-            entries: 1,
-            unreadable: 0,
-            too_deep: 0,
-            skipped_mounts: 0,
-            nodes: Vec::new(),
-            cancelled: false,
-            failed: false,
-        });
+        return Ok(Report { total: weigh(&meta, opts.mode), entries: 1, cancelled: cancelled(), ..Report::default() });
     }
     let Some(root) = scan_root(opts, cancelled)? else {
-        return Ok(Report {
-            children: Arc::from(Vec::new()),
-            bytes: Vec::new(),
-            total: 0,
-            entries: 0,
-            unreadable: 0,
-            too_deep: 0,
-            skipped_mounts: 0,
-            nodes: Vec::new(),
-            cancelled: true,
-            failed: false,
-        });
+        return Ok(Report { cancelled: true, ..Report::default() });
     };
     let RootScan { children, bytes, own, nodes, work, dirs, links, entries, unreadable, skipped, dev } = root;
     let children: Arc<[Child]> = Arc::from(children);
@@ -479,11 +459,11 @@ pub fn run(
         current: lock(&sh.current).clone(),
         open: sh.top_pending.iter().map(|n| n.load(Ordering::Acquire) > 0).collect(),
     };
-    progress(&snapshot(&sh));
     let workers = if work.is_empty() { 0 } else { opts.threads.max(1) };
     for item in work {
         sh.push(item);
     }
+    progress(&snapshot(&sh));
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| worker(&sh, cancelled));
@@ -532,7 +512,7 @@ pub fn run(
         too_deep: sh.too_deep.load(Ordering::Relaxed),
         skipped_mounts: sh.skipped.load(Ordering::Relaxed),
         nodes: nodes.iter().zip(&sums).map(|(node, sum)| (node.path.clone(), *sum)).collect(),
-        cancelled: sh.stop.load(Ordering::Relaxed) && !sh.failed.load(Ordering::Relaxed),
+        cancelled: (sh.stop.load(Ordering::Relaxed) || cancelled()) && !sh.failed.load(Ordering::Relaxed),
         failed: sh.failed.load(Ordering::Relaxed),
     };
     Ok(report)
@@ -1008,6 +988,16 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_flat_folder_does_not_report_success() {
+        let dir = scratch("cancel-flat");
+        write(&dir.join("f"), 1);
+        let opts = Options { root: dir.clone(), mode: apparent(), threads: 1 };
+        let report = run(&opts, &|| true, &mut |_| {}).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(report.cancelled);
+    }
+
+    #[test]
     fn wide_folder_cancels_quickly() {
         let dir = scratch("wide");
         for i in 0..60_000 {
@@ -1333,6 +1323,7 @@ mod tests {
         }
         let busy = report.children.iter().position(|c| c.name == "busy").unwrap();
         let quick = report.children.iter().position(|c| c.name == "quick").unwrap();
+        assert!(calls[0].1.open[busy] && calls[0].1.open[quick], "queued folders should start open");
         let (_, mid) = &calls[1];
         assert!(mid.open[busy], "busy should still be counting");
         assert!(!mid.open[quick], "quick should be done");
