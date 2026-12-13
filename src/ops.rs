@@ -465,7 +465,7 @@ fn unchanged(a: &fs::Metadata, b: &fs::Metadata) -> bool {
         == (b.dev(), b.ino(), b.len(), b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
 }
 
-fn require_unchanged(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
+pub(crate) fn require_unchanged(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
     if unchanged(&fs::symlink_metadata(path)?, expected) {
         Ok(())
     } else {
@@ -480,6 +480,14 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    pub(crate) fn new_copy(path: &Path) -> io::Result<Self> {
+        let target = Self::new(path)?;
+        if target.existing.is_some() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", path.display())));
+        }
+        Ok(target)
+    }
+
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
         let claim = claim(path)?;
         let existing = match fs::symlink_metadata(path) {

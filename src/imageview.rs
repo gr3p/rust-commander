@@ -9,7 +9,7 @@ use crate::entry::Entry;
 use crate::listing;
 
 pub const MAX_EDGE: u32 = 2048;
-const MAX_BYTES: u64 = 48 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 48 * 1024 * 1024;
 // Uncompressed pixels, not the file. A 2MB JPEG can be 9334×6000, about 160MB.
 const MAX_ALLOC: u64 = 512 * 1024 * 1024;
 
@@ -48,6 +48,14 @@ pub fn step_index(len: usize, index: usize, delta: isize) -> Option<usize> {
     }
 }
 
+pub(crate) fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(MAX_ALLOC);
+    limits
+}
+
 pub fn decode(path: &Path, max_edge: u32) -> Result<Rgba, String> {
     let len = fs::metadata(path).map_err(|err| err.to_string())?.len();
     if len > MAX_BYTES {
@@ -60,11 +68,7 @@ pub fn decode(path: &Path, max_edge: u32) -> Result<Rgba, String> {
         .map_err(|err| err.to_string())?
         .with_guessed_format()
         .map_err(|err| err.to_string())?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
+    reader.limits(limits());
     let img = reader.decode().map_err(|err| err.to_string())?;
     let img = downscale(img, max_edge);
     let rgba = img.to_rgba8();
@@ -81,11 +85,7 @@ pub fn decode_bytes(bytes: &[u8], max_edge: u32) -> Result<Rgba, String> {
         return Err("Image too large".into());
     }
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|err| err.to_string())?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
+    reader.limits(limits());
     let img = downscale(reader.decode().map_err(|err| err.to_string())?, max_edge);
     let rgba = img.to_rgba8();
     Ok(Rgba { width: rgba.width(), height: rgba.height(), pixels: rgba.into_raw() })

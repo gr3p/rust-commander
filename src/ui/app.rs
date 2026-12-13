@@ -28,6 +28,7 @@ mod audio;
 mod audio_smoke;
 mod commands;
 mod compare;
+mod compress;
 mod disk;
 mod diskusage;
 mod jobs;
@@ -741,6 +742,11 @@ impl App {
                 self.refresh_active(sender);
             }
             Msg::RefreshActive => self.refresh_active(sender),
+            Msg::ImagesSaved(status) => {
+                self.usage_after_job(sender);
+                self.refresh_both(sender);
+                self.status = status;
+            }
             Msg::PreviewImageCopied { generation, image } => {
                 self.finish_image_copy(generation, image)
             }
@@ -1030,6 +1036,7 @@ impl App {
                 }
                 Key::h | Key::H => self.toggle_hidden(),
                 Key::b | Key::B => self.compare_panels(shift),
+                Key::i | Key::I if shift => self.compress_images(),
                 Key::i | Key::I => self.show_disk_info(None, sender),
                 Key::u | Key::U => self.toggle_usage(sender),
                 // Ctrl held: U then R turns on follow. R alone does too.

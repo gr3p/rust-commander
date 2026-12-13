@@ -20,6 +20,7 @@ pub mod hotlist;
 pub mod external;
 pub mod icons;
 pub mod imageview;
+pub mod compress;
 pub mod listing;
 pub mod lister;
 pub mod mount;

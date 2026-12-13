@@ -121,6 +121,7 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | Space / Insert | Mark / mark and move on |
 | + / − | Mark / unmark visible files in the active panel. `*` matches any sequence and `?` one character. Patterns match the whole name, ignoring case. Folders and filtered-out marks are untouched. |
 | Ctrl+B | Compare exactly one marked regular file in each panel, without falling back to the cursor |
+| Ctrl+Shift+I | Image Compress: preview size savings, then create copies or replace images |
 | Ctrl+Shift+B | Compare the two folders and copy selected differences in one direction |
 | Ctrl+Right (left panel), Ctrl+Left (right panel) | Open the folder under the cursor in the other panel |
 | Ctrl+S | Filter, plain text or wildcards such as `*.md` and `edit?.txt` |
@@ -221,6 +222,14 @@ The built-in editor refuses to save a file with multiple hard links or a differe
 Settings (F12) has two tabs: General, and Theme and colors. The log is written to `~/.local/state/rust-commander/rust-commander.log`.
 
 Auto column size is on by default and fits the columns to the panel as it is resized. Size, Date and Attr are only as wide as their text, Ext shows at most four characters, and Name gets everything that is left. When a panel is too narrow for that, the columns drop out in the order Attr, Ext, Date and Size, so names keep room. Only when names alone do not fit does the list scroll sideways. Dragging a column header turns auto sizing off and keeps your widths; switch it on again in F12.
+
+### Image Compress
+
+Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl+Shift+I** or choose **Image Compress** in F1. The dialog tries the compression in the background and shows the actual sizes before you save. Move the slider left for smaller files (normal quality: 82). The totals cover only images that will shrink. Copies use extra disk space because you keep both versions.
+
+JPEG and WebP use lossy compression. PNG stays lossless; the slider changes compression effort. BMP, still GIF and single-page TIFF are converted to WebP. You can also choose WebP for the whole selection. Image dimensions are preserved, as are EXIF and ICC profiles where supported. Other metadata may be lost. Animated images, multi-page TIFFs and inputs over 48 MiB are skipped.
+
+**Create copies** is the default. Copies go beside the source as `name-compressed.ext` and never overwrite existing files. **Replace originals** is permanent and applies only when the format stays the same. A format change always creates a copy. Escape cancels pending work; files already saved remain in place.
 
 ### Comparing and synchronizing
 

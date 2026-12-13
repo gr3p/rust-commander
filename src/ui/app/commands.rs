@@ -107,6 +107,7 @@ impl App {
         match act {
             Act::CompareFolders => self.compare_panels(true),
             Act::CompareFiles => self.compare_panels(false),
+            Act::ImageCompress => self.compress_images(),
             Act::MarkPattern => self.ask_pattern(true),
             Act::UnmarkPattern => self.ask_pattern(false),
             Act::Refresh => self.refresh_active(sender),

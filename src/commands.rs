@@ -64,6 +64,7 @@ impl Group {
 pub enum Act {
     CompareFolders,
     CompareFiles,
+    ImageCompress,
     MarkPattern,
     UnmarkPattern,
     Refresh,
@@ -165,9 +166,10 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 100] = [
+    pub const ALL: [Act; 101] = [
         Act::CompareFolders,
         Act::CompareFiles,
+        Act::ImageCompress,
         Act::MarkPattern,
         Act::UnmarkPattern,
         Act::Refresh,
@@ -555,6 +557,7 @@ fn synonyms(act: Act) -> &'static str {
         Act::DiskUsageFollow => "recursive descend folders följ mappar",
         Act::CompareFolders => "sync synchronize dirs directories jämför kataloger synkronisera mappar",
         Act::CompareFiles => "diff binary text jämför filer binär",
+        Act::ImageCompress => "compress images pictures jpg jpeg png webp bmp gif tiff komprimera bilder bildkomprimering",
         Act::MarkPattern => "select wildcard glob markera mönster",
         Act::UnmarkPattern => "deselect wildcard glob avmarkera mönster",
         Act::Mount => "network share smb nfs sftp ssh ftp remote usb drive nätverk montera ansluta",
@@ -595,6 +598,7 @@ pub fn applies(act: Act, cue: &Cue) -> bool {
         Act::Pack | Act::PackHere | Act::MakeSfv | Act::Shred => cue.marks > 0 || cue.file || cue.dir,
         Act::NewLink => cue.file || cue.dir,
         Act::Encode => cue.file,
+        Act::ImageCompress => !cue.editing && (cue.image || cue.marks > 0),
         Act::TestArchive => cue.testable,
         Act::CopyPaths => cue.marks > 0 || cue.file || cue.dir,
         Act::Properties | Act::CopyAs | Act::Rename => cue.file || cue.dir,
@@ -688,6 +692,7 @@ const CATALOG: &[Item] = &[
     Item { act: Act::MarkPattern, keys: "+", label: "Mark files by pattern", group: Group::Files },
     Item { act: Act::UnmarkPattern, keys: "-", label: "Unmark files by pattern", group: Group::Files },
     Item { act: Act::CompareFiles, keys: "Ctrl+B", label: "Compare marked files", group: Group::Files },
+    Item { act: Act::ImageCompress, keys: "Ctrl+Shift+I", label: "Image Compress", group: Group::Files },
     Item { act: Act::CompareFolders, keys: "Ctrl+Shift+B", label: "Compare and synchronize folders", group: Group::Files },
     Item { act: Act::Properties, keys: "Alt+Enter", label: "Properties", group: Group::Files },
     Item { act: Act::Settings, keys: "F12", label: "Settings", group: Group::Files },

@@ -126,6 +126,7 @@ pub enum Msg {
     CommandsClosed,
     PropsSaved,
     RefreshActive,
+    ImagesSaved(String),
     PreviewImageCopied {
         generation: u64,
         image: Result<(u32, u32, Vec<u8>), String>,
