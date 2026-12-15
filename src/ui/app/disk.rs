@@ -68,7 +68,7 @@ impl App {
         let win_ok = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
-        crate::ui::shell::on_click(&ok, move || win_ok.close());
+        crate::ui::shell::on_close_click(&ok, move || win_ok.close());
         win.present();
         ok.grab_focus();
         self.dialog = Some(win);

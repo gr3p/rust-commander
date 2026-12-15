@@ -777,6 +777,15 @@ pub fn on_escape(win: &gtk::Window, action: impl Fn() + 'static) {
 }
 
 pub fn on_click(button: &gtk::Button, action: impl Fn() + 'static) {
+    click_after(button, action, false);
+}
+
+/// For OK, Cancel and Close in dialogs: one flash of the color, then the action. The full blink felt slow there.
+pub fn on_close_click(button: &gtk::Button, action: impl Fn() + 'static) {
+    click_after(button, action, true);
+}
+
+fn click_after(button: &gtk::Button, action: impl Fn() + 'static, quick: bool) {
     let action = Rc::new(action);
     let pending = Rc::new(Cell::new(false));
     button.connect_clicked(move |button| {
@@ -787,9 +796,14 @@ pub fn on_click(button: &gtk::Button, action: impl Fn() + 'static) {
         if pending.replace(true) {
             return;
         }
-        blink_button(button);
+        let wait = if quick {
+            flash_once(button.upcast_ref())
+        } else {
+            blink_button(button);
+            blink_len()
+        };
         let (action, pending, button) = (Rc::clone(&action), Rc::clone(&pending), button.downgrade());
-        gtk::glib::timeout_add_local_once(blink_len(), move || {
+        gtk::glib::timeout_add_local_once(wait, move || {
             pending.set(false);
             if button.upgrade().is_some_and(|button| button.is_mapped()) {
                 action();
@@ -810,6 +824,30 @@ pub fn blink_then(widget: &gtk::Widget, action: impl FnOnce() + 'static) {
     }
     blink_widget(widget);
     gtk::glib::timeout_add_local_once(blink_len(), action);
+}
+
+/// Like `blink_then`, but the color shows once and the action follows at once.
+pub fn flash_then(widget: &gtk::Widget, action: impl FnOnce() + 'static) {
+    if !FLASH_ENABLED.load(Ordering::Relaxed) {
+        action();
+        return;
+    }
+    gtk::glib::timeout_add_local_once(flash_once(widget), action);
+}
+
+const FLASH_MAX: Duration = Duration::from_millis(100);
+
+// Returns how long the color stays on: one blink step, at most FLASH_MAX.
+fn flash_once(widget: &gtk::Widget) -> Duration {
+    let wait = blink_step().min(FLASH_MAX);
+    widget.add_css_class("flash");
+    let weak = widget.downgrade();
+    gtk::glib::timeout_add_local_once(wait, move || {
+        if let Some(widget) = weak.upgrade() {
+            widget.remove_css_class("flash");
+        }
+    });
+    wait
 }
 
 /// A notebook tab is a gizmo around the label. Flashing the label only covers the text.

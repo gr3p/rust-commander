@@ -1113,7 +1113,7 @@ impl App {
         let win_ok = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
-        crate::ui::shell::on_click(&ok, move || win_ok.close());
+        crate::ui::shell::on_close_click(&ok, move || win_ok.close());
         column.append(&label);
         column.append(&ok);
         win.set_child(Some(&column));
@@ -1158,7 +1158,7 @@ impl App {
         let win_ok = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
-        crate::ui::shell::on_click(&ok, move || win_ok.close());
+        crate::ui::shell::on_close_click(&ok, move || win_ok.close());
         column.append(&label);
         column.append(&ok);
         win.set_child(Some(&column));
@@ -1499,7 +1499,7 @@ fn place_ok(win: &gtk::Window) {
         cancel.set_visible(false);
         row.append(&ok);
         let win_ok = win.clone();
-        crate::ui::shell::on_click(&ok, move || win_ok.close());
+        crate::ui::shell::on_close_click(&ok, move || win_ok.close());
         focus_ok(win, &ok);
         return;
     }

@@ -228,7 +228,7 @@ impl App {
         });
         let close = gtk::Button::with_label("Close");
         let tx = sender.input_sender().clone();
-        crate::ui::shell::on_click(&close, move || tx.emit(Msg::CloseSearch));
+        crate::ui::shell::on_close_click(&close, move || tx.emit(Msg::CloseSearch));
         let feed = gtk::Button::with_label("Show in panel");
         feed.set_sensitive(false);
         let tx = sender.input_sender().clone();

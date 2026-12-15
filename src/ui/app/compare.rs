@@ -75,7 +75,7 @@ fn show_comparison(
     let close = gtk::Button::with_label("Cancel");
     close.set_halign(gtk::Align::End);
     let weak = window.downgrade();
-    shell::on_click(&close, move || {
+    shell::on_close_click(&close, move || {
         if let Some(win) = weak.upgrade() {
             win.close();
         }

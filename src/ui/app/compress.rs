@@ -187,7 +187,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
         ui.copy.set_sensitive(false);
         ui.replace.set_sensitive(false);
         let tx = tx.clone();
-        shell::blink_then(button.upcast_ref(), move || {
+        shell::flash_then(button.upcast_ref(), move || {
             if ui.ok.is_mapped() && ui.generation.load(Ordering::Relaxed) != u64::MAX {
                 ui.save(tx);
             }
@@ -198,7 +198,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     ui.close.connect_clicked(move |button| {
         generation.store(u64::MAX, Ordering::Relaxed);
         if let Some(win) = weak.upgrade() {
-            shell::blink_then(button.upcast_ref(), move || win.close());
+            shell::flash_then(button.upcast_ref(), move || win.close());
         }
     });
     let weak = win.downgrade();

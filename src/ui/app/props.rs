@@ -82,11 +82,11 @@ impl App {
         let win_cancel = win.clone();
         let win_esc = win.clone();
         crate::ui::shell::on_escape(&win, move || win_esc.close());
-        crate::ui::shell::on_click(&cancel, move || win_cancel.close());
+        crate::ui::shell::on_close_click(&cancel, move || win_cancel.close());
         let error_ok = error.clone();
         let tx_ok = tx.clone();
         let win_ok = win.clone();
-        crate::ui::shell::on_click(&ok, move || {
+        crate::ui::shell::on_close_click(&ok, move || {
             if facts.symlink {
                 win_ok.close();
                 return;
