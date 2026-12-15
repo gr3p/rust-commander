@@ -127,6 +127,8 @@ pub enum Msg {
     PropsSaved,
     RefreshActive,
     ImagesSaved(String),
+    /// The Image Compress dialog closed with these choices. `replace` is None when the batch could not replace.
+    CompressChoices { quality: u8, webp: bool, replace: Option<bool> },
     PreviewImageCopied {
         generation: u64,
         image: Result<(u32, u32, Vec<u8>), String>,

@@ -742,6 +742,7 @@ impl App {
                 self.refresh_active(sender);
             }
             Msg::RefreshActive => self.refresh_active(sender),
+            Msg::CompressChoices { quality, webp, replace } => self.remember_compress(quality, webp, replace),
             Msg::ImagesSaved(status) => {
                 self.usage_after_job(sender);
                 self.refresh_both(sender);

@@ -26,7 +26,17 @@ impl App {
             self.show_error("Image Compress", "Mark images with Space or select one with the cursor.\n\nSupported: JPEG, PNG, WebP, BMP, TIFF and still GIF.");
             return;
         }
-        show(&self.shell.window, paths, self.tx.clone());
+        let start = Options { quality: self.cfg.compress_quality.clamp(1, 100), webp: self.cfg.compress_webp };
+        show(&self.shell.window, paths, start, self.cfg.compress_replace, self.tx.clone());
+    }
+
+    pub(super) fn remember_compress(&mut self, quality: u8, webp: bool, replace: Option<bool>) {
+        let replace = replace.unwrap_or(self.cfg.compress_replace);
+        let now = (quality, webp, replace);
+        if now != (self.cfg.compress_quality, self.cfg.compress_webp, self.cfg.compress_replace) {
+            (self.cfg.compress_quality, self.cfg.compress_webp, self.cfg.compress_replace) = now;
+            self.save_settings();
+        }
     }
 }
 
@@ -47,6 +57,8 @@ struct Dialog {
     generation: Arc<AtomicU64>,
     running: Cell<bool>,
     placed: Cell<bool>,
+    // False while the current batch can only make copies, so Replace is forced off.
+    replaceable: Cell<bool>,
 }
 
 struct SizeRow {
@@ -122,15 +134,16 @@ fn size_table(rows: &gtk::gio::ListStore) -> gtk::ColumnView {
     view
 }
 
-fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gtk::Window {
+fn show(parent: &gtk::Window, paths: Vec<PathBuf>, start: Options, replacing: bool, tx: relm4::Sender<Msg>) -> gtk::Window {
     let win = gtk::Window::builder().title("Image Compress").modal(true).transient_for(parent)
         .destroy_with_parent(true).default_width(760).build();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
     column.set_margin_all(16);
     let format = gtk::DropDown::from_strings(&["Keep JPEG, PNG and WebP • Convert other images to WebP", "Convert all to WebP"]);
+    format.set_selected(u32::from(start.webp));
     column.append(&format);
     let quality = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, 100.0, 1.0);
-    quality.set_value(compress::NORMAL.into());
+    quality.set_value(start.quality.into());
     quality.set_draw_value(true);
     quality.set_digits(0);
     quality.add_mark(compress::NORMAL.into(), gtk::PositionType::Bottom, Some("Normal"));
@@ -149,6 +162,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     let replace = gtk::CheckButton::with_label("Replace originals permanently (format changes always create copies)");
     replace.set_group(Some(&copy));
     copy.set_active(true);
+    replace.set_active(replacing);
     column.append(&copy);
     column.append(&replace);
     let status = gtk::Label::new(None);
@@ -184,7 +198,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     let ui = Rc::new(Dialog {
         paths: Arc::new(paths), quality, format, copy, replace, status, saving, wait, scroll, rows, ok, close,
         preview: RefCell::new(None), generation: Arc::new(AtomicU64::new(0)), running: Cell::new(false),
-        placed: Cell::new(false),
+        placed: Cell::new(false), replaceable: Cell::new(true),
     });
     let weak = Rc::downgrade(&ui);
     ui.quality.connect_value_changed(move |_| {
@@ -201,6 +215,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
             if ui.preview.borrow().is_some() { ui.pick_default(); }
         }
     });
+    let tx_close = tx.clone();
     let weak = Rc::downgrade(&ui);
     ui.ok.connect_clicked(move |button| {
         let Some(ui) = weak.upgrade() else { return };
@@ -233,6 +248,10 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     ui.update();
     let format = ui.format.clone();
     win.connect_close_request(move |_| {
+        // A batch that can only make copies forces Replace off. That choice is not the user's.
+        let replace = ui.replaceable.get().then(|| ui.replace.is_active());
+        let quality = ui.quality.value().round() as u8;
+        tx_close.emit(Msg::CompressChoices { quality, webp: ui.format.selected() == 1, replace });
         ui.generation.store(u64::MAX, Ordering::Relaxed);
         row::set_dot_spin(&ui.wait, false);
         gtk::glib::Propagation::Proceed
@@ -287,6 +306,7 @@ impl Dialog {
                             ui.copy.set_active(true);
                         }
                         ui.replace.set_sensitive(preview.replacements() > 0);
+                        ui.replaceable.set(preview.replacements() > 0);
                         ui.preview.replace(Some(preview));
                         ui.summary();
                     }
@@ -490,7 +510,7 @@ fn compress_window_previews_before_saving() {
     let dest = dir.path().join("photo-compressed.webp");
     let (tx, rx) = relm4::channel();
     let parent = gtk::Window::new();
-    let win = show(&parent, vec![path.clone()], tx);
+    let win = show(&parent, vec![path.clone()], Options { quality: compress::NORMAL, webp: false }, false, tx);
     let column = win.child().unwrap();
     let row = column.first_child().unwrap().next_sibling().unwrap();
     let quality = row.first_child().unwrap().next_sibling().and_downcast::<gtk::Scale>().unwrap();
@@ -540,4 +560,6 @@ fn compress_window_previews_before_saving() {
     assert_eq!(image::image_dimensions(dest).unwrap(), (120, 90));
     assert!(path.exists());
     win.close();
+    // A BMP can only become a copy, so the remembered Replace choice is left alone.
+    assert!(matches!(rx.recv_sync(), Some(Msg::CompressChoices { quality: 50, webp: false, replace: None })));
 }

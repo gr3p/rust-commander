@@ -105,6 +105,13 @@ pub struct Config {
     /// Mount points of network disks that may be counted without asking first.
     #[serde(default)]
     pub usage_network_ok: Vec<String>,
+    /// Image Compress starts with the choices it was last closed with.
+    #[serde(default = "default_compress_quality")]
+    pub compress_quality: u8,
+    #[serde(default)]
+    pub compress_webp: bool,
+    #[serde(default)]
+    pub compress_replace: bool,
 }
 
 fn default_theme() -> String {
@@ -149,6 +156,10 @@ fn default_visual() -> String {
 
 fn default_visual_mid() -> u8 {
     50
+}
+
+fn default_compress_quality() -> u8 {
+    crate::compress::NORMAL
 }
 
 fn default_repeat() -> String {
@@ -196,6 +207,9 @@ impl Default for Config {
             player_shuffle: false,
             usage_apparent: false,
             usage_network_ok: Vec::new(),
+            compress_quality: default_compress_quality(),
+            compress_webp: false,
+            compress_replace: false,
         }
     }
 }
