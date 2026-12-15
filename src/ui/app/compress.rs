@@ -147,12 +147,22 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, start: Options, replacing: bo
     quality.set_draw_value(true);
     quality.set_digits(0);
     quality.add_mark(compress::NORMAL.into(), gtk::PositionType::Bottom, Some("Normal"));
+    quality.add_mark(compress::LOW_QUALITY.into(), gtk::PositionType::Bottom, Some("⚠ Low"));
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.append(&gtk::Label::new(Some("Smaller file")));
     quality.set_hexpand(true);
     row.append(&quality);
     row.append(&gtk::Label::new(Some("Higher quality")));
     column.append(&row);
+    let low = gtk::Label::new(Some(&format!(
+        "⚠ Below {}, JPEG and WebP images can get visible blocks and blur. PNG is not affected.", compress::LOW_QUALITY)));
+    low.set_wrap(true);
+    low.set_xalign(0.0);
+    low.add_css_class("quality-warning");
+    low.set_visible(start.quality < compress::LOW_QUALITY);
+    let warn = low.clone();
+    quality.connect_value_changed(move |scale| warn.set_visible((scale.value().round() as u8) < compress::LOW_QUALITY));
+    column.append(&low);
     let info = gtk::Label::new(Some("JPEG and WebP are lossy. PNG stays lossless. EXIF and color profiles are kept where possible. Other metadata may be lost."));
     info.set_wrap(true);
     info.set_xalign(0.0);
@@ -559,3 +569,4 @@ fn compress_window_previews_before_saving() {
     // A BMP can only become a copy, so the remembered Replace choice is left alone.
     assert!(matches!(rx.recv_sync(), Some(Msg::CompressChoices { quality: 50, webp: false, replace: None })));
 }
+

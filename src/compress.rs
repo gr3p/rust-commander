@@ -11,6 +11,8 @@ use img_parts::{ImageEXIF, ImageICC};
 use crate::{imageview, ops};
 
 pub const NORMAL: u8 = 82;
+/// Below this, JPEG and WebP start to show blocks and blur. The dialog warns there.
+pub const LOW_QUALITY: u8 = 40;
 
 #[derive(Clone, Copy)]
 pub struct Options {
@@ -141,6 +143,7 @@ fn encode(path: &Path, options: Options, cancelled: &impl Fn() -> bool) -> Resul
     if cancelled() {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
+    let size = (image.width(), image.height());
     let mut bytes = Vec::new();
     if webp {
         let quality = options.quality.into();
@@ -168,7 +171,17 @@ fn encode(path: &Path, options: Options, cancelled: &impl Fn() -> bool) -> Resul
         let encoder = png::PngEncoder::new_with_quality(&mut bytes, png::CompressionType::Level(level), png::FilterType::Adaptive);
         write_image(&image, encoder, icc, exif)?;
     }
+    if !opens_as(&bytes, if webp { ImageFormat::WebP } else { format }, size) {
+        return Err("The compressed image did not open correctly, so it is not used.".into());
+    }
     Ok((original, webp && format != ImageFormat::WebP, bytes))
+}
+
+// An original is only ever replaced by bytes that open again as a picture of the same size.
+// JPEG decoders fill a cut-off file with gray, so a JPEG must also end with its end marker.
+fn opens_as(bytes: &[u8], format: ImageFormat, size: (u32, u32)) -> bool {
+    (format != ImageFormat::Jpeg || bytes.ends_with(&[0xFF, 0xD9]))
+        && image::load_from_memory_with_format(bytes, format).is_ok_and(|image| (image.width(), image.height()) == size)
 }
 
 fn write_image(image: &DynamicImage, mut encoder: impl ImageEncoder, icc: Option<Vec<u8>>, exif: Option<Vec<u8>>) -> image::ImageResult<()> {
@@ -305,6 +318,15 @@ mod tests {
 
     fn pixels() -> RgbaImage {
         RgbaImage::from_fn(160, 120, |x, y| Rgba([x as u8, y as u8, (x * y) as u8, if x < 5 { 0 } else { 255 }]))
+    }
+
+    #[test]
+    fn a_broken_or_resized_result_is_refused() {
+        let mut jpeg = Vec::new();
+        DynamicImage::ImageRgba8(pixels()).into_rgb8().write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 80)).unwrap();
+        assert!(opens_as(&jpeg, ImageFormat::Jpeg, (160, 120)));
+        assert!(!opens_as(&jpeg, ImageFormat::Jpeg, (120, 160)));
+        assert!(!opens_as(&jpeg[..jpeg.len() / 2], ImageFormat::Jpeg, (160, 120)));
     }
 
     #[test]

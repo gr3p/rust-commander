@@ -1145,6 +1145,9 @@ button.menu-row label.menu-key {{
 .result-failed {{
   color: {red};
 }}
+.quality-warning {{
+  color: {red};
+}}
 .audio-time {{
   font-feature-settings: "tnum";
 }}
