@@ -210,10 +210,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, start: Options, replacing: bo
     });
     let weak = Rc::downgrade(&ui);
     ui.replace.connect_toggled(move |_| {
-        if let Some(ui) = weak.upgrade() {
-            ui.summary();
-            if ui.preview.borrow().is_some() { ui.pick_default(); }
-        }
+        if let Some(ui) = weak.upgrade() { ui.summary(); }
     });
     let tx_close = tx.clone();
     let weak = Rc::downgrade(&ui);
@@ -369,13 +366,12 @@ impl Dialog {
         self.ok.root().and_downcast::<gtk::Window>()
     }
 
-    // Enter saves copies when there is something to save and closes when there is not. Replacing originals
-    // takes a click or Tab. The focus moves only for the first result, and only if the user has not moved it.
+    // Enter saves when there is something to save and closes when there is not. Replace is off until the user
+    // picks it, and then OK replaces. The focus moves only for the first result, and only if the user has not moved it.
     fn pick_default(&self) {
         let Some(win) = self.window() else { return };
         let preview = self.preview.borrow();
         let button = match preview.as_ref() {
-            Some(p) if p.count() > 0 && self.replace.is_active() && p.replacements() > 0 => None,
             Some(p) if p.count() > 0 => Some(&self.ok),
             _ => Some(&self.close),
         };
