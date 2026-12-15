@@ -455,6 +455,17 @@ fn replaced(partial: &Path) -> io::Error {
     io::Error::other(format!("{} was replaced by another program", partial.display()))
 }
 
+// Our own partial is checked by inode only. Sync clients (Dropbox) set xattrs on new files, which moves ctime.
+pub(crate) fn require_same_file(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let now = fs::symlink_metadata(path)?;
+    if (now.dev(), now.ino()) == (expected.dev(), expected.ino()) {
+        Ok(())
+    } else {
+        Err(replaced(path))
+    }
+}
+
 fn changed(path: &Path) -> io::Error {
     io::Error::other(format!("{} changed during the operation; it was not removed or replaced", path.display()))
 }
@@ -722,6 +733,22 @@ mod safety_tests {
     fn copy(src: &Path, dest: &Path, progress: &mut dyn FnMut(&Progress)) -> io::Result<Report> {
         let off = AtomicBool::new(false);
         transfer(&[(src.to_path_buf(), dest.to_path_buf())], Kind::Copy, &off, &off, progress, &mut |_, _| Choice::Overwrite)
+    }
+
+    #[test]
+    fn own_partial_survives_metadata_touches_but_not_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("partial");
+        fs::write(&partial, b"data").unwrap();
+        let before = fs::symlink_metadata(&partial).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(require_same_file(&partial, &before).is_ok());
+        fs::remove_file(&partial).unwrap();
+        fs::write(dir.path().join("keep"), b"").unwrap();
+        fs::write(&partial, b"other").unwrap();
+        assert!(require_same_file(&partial, &before).is_err());
     }
 
     #[test]

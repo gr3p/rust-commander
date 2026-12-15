@@ -271,7 +271,7 @@ impl Item {
         temp.as_file().sync_all()?;
         let metadata = temp.as_file().metadata()?;
         let mut partial = temp.into_temp_path();
-        if let Err(err) = ops::require_unchanged(&partial, &metadata) {
+        if let Err(err) = ops::require_same_file(&partial, &metadata) {
             partial.disable_cleanup(true);
             return Err(err);
         }
