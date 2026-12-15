@@ -216,6 +216,7 @@ fn queue_window(parent: &gtk::Window, tx: relm4::Sender<Msg>) -> QueueUi {
     bar.add_css_class("job");
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
+    list.add_css_class("data-table");
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_min_content_height(160);
     scroll.set_vexpand(true);

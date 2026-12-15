@@ -77,7 +77,7 @@ impl SizeRow {
 
 fn size_table(rows: &gtk::gio::ListStore) -> gtk::ColumnView {
     let view = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(rows.clone()))));
-    view.add_css_class("size-table");
+    view.add_css_class("data-table");
     view.set_show_column_separators(false);
     view.set_show_row_separators(false);
     for (index, title) in ["Image", "From", "", "To", "Reduction", "Action"].into_iter().enumerate() {

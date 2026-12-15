@@ -206,6 +206,7 @@ fn show_folders(
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("search-results");
+    list.add_css_class("data-table");
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_vexpand(true);
     scroll.set_child(Some(&list));

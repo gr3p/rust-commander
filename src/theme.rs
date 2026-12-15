@@ -816,12 +816,6 @@ columnview > header > button:first-child {{
   padding: 0;
   margin: 0;
 }}
-columnview.size-table > listview > row > cell:first-child {{
-  padding: {cell_pad};
-}}
-columnview.size-table > header > button:first-child {{
-  padding: {head_pad};
-}}
 listview > row:selected,
 listview row:selected {{
   background: {rsel};
@@ -1405,6 +1399,51 @@ switch:checked {{
 entry:focus-within {{
   outline-color: {accent};
 }}
+/* Tables in dialogs: a surface tinted toward the accent, striped rows and a stronger header.
+   Every tone is the background moved a little toward the accent, so text keeps the theme's contrast. */
+columnview.data-table,
+listview.data-table,
+list.data-table {{
+  background: {table_bg};
+  color: {fg};
+  border: 1px solid {table_line};
+  border-radius: {radius}px;
+}}
+columnview.data-table > listview,
+columnview.data-table > listview > row > cell {{
+  background: transparent;
+}}
+columnview.data-table > listview > row,
+listview.data-table > row,
+list.data-table > row {{
+  background: {table_bg};
+  color: {fg};
+}}
+columnview.data-table > listview > row:nth-child(even),
+listview.data-table > row:nth-child(even),
+list.data-table > row:nth-child(even) {{
+  background: {table_alt};
+}}
+listview.data-table > row:selected,
+list.data-table > row:selected {{
+  background: {rsel};
+  color: {bright};
+}}
+columnview.data-table > header {{
+  background: {table_head};
+  border-bottom: 1px solid {table_line};
+}}
+columnview.data-table > header > button {{
+  background: transparent;
+  color: {fg};
+  font-weight: bold;
+}}
+columnview.data-table > listview > row > cell:first-child {{
+  padding: {cell_pad};
+}}
+columnview.data-table > header > button:first-child {{
+  padding: {head_pad};
+}}
 "#,
         bg = p.background,
         fg = p.foreground,
@@ -1419,6 +1458,10 @@ entry:focus-within {{
         soft = mix(&p.dim, &p.foreground, 0.4),
         red = p.red,
         green = p.green,
+        table_bg = mix(&p.background, &p.accent, 0.06),
+        table_alt = mix(&p.background, &p.accent, 0.12),
+        table_head = mix(&p.background, &p.accent, 0.22),
+        table_line = mix(&p.background, &p.accent, 0.35),
         blue = p.blue,
         title_px = (f64::from(s.font_px) * 1.5).round() as u32,
         radius = s.radius,
