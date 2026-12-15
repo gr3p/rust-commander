@@ -586,7 +586,7 @@ impl App {
         let entry_ok = entry.clone();
         let tx_ok = tx.clone();
         let names: Vec<String> = members.iter().map(|member| member.name.clone()).collect();
-        crate::ui::shell::on_click(&ok, move || {
+        crate::ui::shell::on_close_click(&ok, move || {
             tx_ok.emit(Msg::UnpackPick(entry_ok.text().to_string(), names.clone()));
         });
         let ok_entry = ok.clone();
@@ -594,7 +594,7 @@ impl App {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&ok);
         row.append(&cancel);
         column.append(&heading("Target location"));
@@ -716,7 +716,7 @@ impl App {
         let ok = gtk::Button::with_mnemonic("_Pack");
         let (name_ok, place_ok, level_ok, password_ok, repeat_ok, volume_ok, error_ok, tx_ok) =
             (filename.clone(), location.clone(), level.clone(), password.clone(), repeat.clone(), volume.clone(), error.clone(), tx.clone());
-        crate::ui::shell::on_click(&ok, move || {
+        crate::ui::shell::on_close_click(&ok, move || {
             let name = name_ok.text().trim().to_string();
             let place = place_ok.text().trim().to_string();
             let secret = password_ok.text().to_string();
@@ -766,7 +766,7 @@ impl App {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&ok);
         row.append(&cancel);
         column.append(&heading("File name"));
@@ -814,7 +814,7 @@ impl App {
         if dest.exists() {
             self.queued = Some(Queued::Pack(dest, opts));
             self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite archive?", sender.input_sender().clone());
+            self.ask_confirm("Overwrite archive?", "_Overwrite", Start::Cancel, sender.input_sender().clone());
             return;
         }
         self.spawn_pack(dest, opts, sender);
@@ -868,7 +868,7 @@ impl App {
         if dest.exists() {
             self.queued = Some(Queued::Sfv(dest));
             self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite SFV?", sender.input_sender().clone());
+            self.ask_confirm("Overwrite SFV?", "_Overwrite", Start::Cancel, sender.input_sender().clone());
             return;
         }
         self.spawn_sfv_create(dest, sender);
@@ -1084,7 +1084,7 @@ impl App {
                     win.close();
                 }
             });
-            focus_ok(win, &button);
+            crate::ui::shell::focus_default(win, &button);
         }
     }
 
@@ -1118,7 +1118,7 @@ impl App {
         column.append(&ok);
         win.set_child(Some(&column));
         win.present();
-        focus_ok(&win, &ok);
+        crate::ui::shell::focus_default(&win, &ok);
         self.dialog = Some(win);
     }
 
@@ -1162,7 +1162,7 @@ impl App {
         column.append(&label);
         column.append(&ok);
         win.set_child(Some(&column));
-        focus_ok(&win, &ok);
+        crate::ui::shell::focus_default(&win, &ok);
         win.present();
         self.dialog = Some(win);
     }
@@ -1235,13 +1235,13 @@ impl App {
         entry.connect_activate(move |_| ok_entry.emit_clicked());
         let entry_ok = entry.clone();
         let tx_ok = tx.clone();
-        crate::ui::shell::on_click(&ok, move || tx_ok.emit(Msg::Submit(entry_ok.text().to_string())));
+        crate::ui::shell::on_close_click(&ok, move || tx_ok.emit(Msg::Submit(entry_ok.text().to_string())));
         row.append(&ok);
         if matches!(self.ask, Some(Ask::Copy(_) | Ask::Move(_))) {
             let queue = gtk::Button::with_label("F2 Queue");
             let entry_queue = entry.clone();
             let tx_queue = tx.clone();
-            crate::ui::shell::on_click(&queue, move || tx_queue.emit(Msg::Enqueue(entry_queue.text().to_string())));
+            crate::ui::shell::on_close_click(&queue, move || tx_queue.emit(Msg::Enqueue(entry_queue.text().to_string())));
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             let queue_key = queue.clone();
@@ -1258,11 +1258,12 @@ impl App {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&cancel);
         column.append(&entry);
         column.append(&row);
         win.set_child(Some(&column));
+        win.set_default_widget(Some(&ok));
         win.present();
         entry.grab_focus();
         if matches!(self.ask, Some(Ask::Pattern(_))) {
@@ -1271,20 +1272,20 @@ impl App {
         self.dialog = Some(win);
     }
 
-    pub(in crate::ui::app) fn ask_confirm(&mut self, title: &str, tx: relm4::Sender<Msg>) {
+    pub(in crate::ui::app) fn ask_confirm(&mut self, title: &str, action: &str, start: Start, tx: relm4::Sender<Msg>) {
         self.close_dialog();
         let win = gtk::Window::new();
         win.set_title(Some(title));
         win.set_modal(true);
         win.set_transient_for(Some(&self.shell.window));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let ok = gtk::Button::with_mnemonic("_OK");
+        let ok = gtk::Button::with_mnemonic(action);
         let tx_ok = tx.clone();
-        crate::ui::shell::on_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
+        crate::ui::shell::on_close_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&ok);
         row.append(&cancel);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1298,6 +1299,7 @@ impl App {
         column.append(&row);
         win.set_child(Some(&column));
         win.present();
+        start.apply(&win, &ok, &cancel);
         self.dialog = Some(win);
     }
 
@@ -1311,11 +1313,11 @@ impl App {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let ok = gtk::Button::with_mnemonic("_Delete");
         let tx_ok = tx.clone();
-        crate::ui::shell::on_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
+        crate::ui::shell::on_close_click(&ok, move || tx_ok.emit(Msg::Submit(String::new())));
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx_esc = tx.clone();
         crate::ui::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         row.append(&ok);
         row.append(&cancel);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1334,6 +1336,7 @@ impl App {
         column.append(&row);
         win.set_child(Some(&column));
         win.present();
+        Start::Cancel.apply(&win, &ok, &cancel);
         self.dialog = Some(win);
     }
 
@@ -1382,7 +1385,7 @@ impl App {
             .map(|job| Arc::clone(&job.cancel))
             .or_else(|| self.list_wait.as_ref().map(|(cancel, _)| Arc::clone(cancel)));
         let close_flag = flag.clone();
-        crate::ui::shell::on_click(&cancel, move || {
+        crate::ui::shell::on_close_click(&cancel, move || {
             if let Some(flag) = &flag {
                 flag.store(true, Ordering::Relaxed);
             }
@@ -1500,14 +1503,35 @@ fn place_ok(win: &gtk::Window) {
         row.append(&ok);
         let win_ok = win.clone();
         crate::ui::shell::on_close_click(&ok, move || win_ok.close());
-        focus_ok(win, &ok);
+        crate::ui::shell::focus_default(win, &ok);
         return;
     }
     cancel.set_label("_OK");
     cancel.set_use_underline(true);
     let win_ok = win.clone();
     cancel.connect_clicked(move |_| win_ok.close());
-    focus_ok(win, &cancel);
+    crate::ui::shell::focus_default(win, &cancel);
+}
+
+/// Where a yes/no question starts. Enter presses that button.
+#[derive(Clone, Copy)]
+pub(in crate::ui::app) enum Start {
+    /// The key that opened the question was the decision, as with Delete to the trash.
+    Action,
+    /// As `Action`, but the button is marked as one that cannot be undone.
+    Permanent,
+    /// The action cannot be undone or replaces something the user did not pick, so Enter must not do it.
+    Cancel,
+}
+
+impl Start {
+    fn apply(self, win: &gtk::Window, action: &gtk::Button, cancel: &gtk::Button) {
+        if !matches!(self, Start::Action) {
+            action.add_css_class("destructive-action");
+        }
+        let focus = if matches!(self, Start::Cancel) { cancel } else { action };
+        crate::ui::shell::focus_default(win, focus);
+    }
 }
 
 const ZIP_SPLIT: &str = "Not supported";
@@ -1521,15 +1545,6 @@ fn focus_filename(entry: &gtk::Entry) {
         // select_region counts characters, not bytes.
         let end = text.rfind('.').map_or(text.chars().count(), |i| text[..i].chars().count()) as i32;
         entry.select_region(0, end);
-    });
-}
-
-fn focus_ok(win: &gtk::Window, button: &gtk::Button) {
-    win.set_default_widget(Some(button));
-    button.grab_focus();
-    let button = button.clone();
-    gtk::glib::idle_add_local_once(move || {
-        button.grab_focus();
     });
 }
 
@@ -1617,6 +1632,7 @@ pub(in crate::ui::app) fn conflict_window(
     column.append(&label);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut skip = None;
     for (caption, choice) in [
         ("_Overwrite", Choice::Overwrite),
         ("_All", Choice::OverwriteAll),
@@ -1627,11 +1643,18 @@ pub(in crate::ui::app) fn conflict_window(
         let button = gtk::Button::with_mnemonic(caption);
         let answer = answer.clone();
         let answered = answered.clone();
-        crate::ui::shell::on_click(&button, move || {
+        crate::ui::shell::on_close_click(&button, move || {
             answered.set(true);
             answer(choice);
         });
         row.append(&button);
+        if choice == Choice::Skip {
+            skip = Some(button);
+        }
+    }
+    // The question comes up during a job, maybe mid-keystroke. A stray Enter must not overwrite.
+    if let Some(skip) = &skip {
+        crate::ui::shell::focus_default(&win, skip);
     }
     // Closing the window must answer too, or the worker waits forever and every new job is Busy.
     win.connect_close_request(move |_| {

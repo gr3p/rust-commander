@@ -45,6 +45,7 @@ struct Dialog {
     preview: RefCell<Option<Preview>>,
     generation: Arc<AtomicU64>,
     running: Cell<bool>,
+    placed: Cell<bool>,
 }
 
 struct SizeRow {
@@ -163,6 +164,7 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     let ui = Rc::new(Dialog {
         paths: Arc::new(paths), quality, format, copy, replace, status, wait, scroll, rows, ok, close,
         preview: RefCell::new(None), generation: Arc::new(AtomicU64::new(0)), running: Cell::new(false),
+        placed: Cell::new(false),
     });
     let weak = Rc::downgrade(&ui);
     ui.quality.connect_value_changed(move |_| {
@@ -174,7 +176,10 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     });
     let weak = Rc::downgrade(&ui);
     ui.replace.connect_toggled(move |_| {
-        if let Some(ui) = weak.upgrade() { ui.summary(); }
+        if let Some(ui) = weak.upgrade() {
+            ui.summary();
+            if ui.preview.borrow().is_some() { ui.pick_default(); }
+        }
     });
     let weak = Rc::downgrade(&ui);
     ui.ok.connect_clicked(move |button| {
@@ -206,12 +211,14 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
         if let Some(win) = weak.upgrade() { win.close(); }
     });
     ui.update();
+    let format = ui.format.clone();
     win.connect_close_request(move |_| {
         ui.generation.store(u64::MAX, Ordering::Relaxed);
         row::set_dot_spin(&ui.wait, false);
         gtk::glib::Propagation::Proceed
     });
     win.present();
+    format.grab_focus();
     win
 }
 
@@ -223,6 +230,9 @@ impl Dialog {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.preview.take();
         self.ok.set_sensitive(false);
+        if let Some(win) = self.window() {
+            win.set_default_widget(None::<&gtk::Widget>);
+        }
         self.rows.remove_all();
         row::set_dot_spin(&self.wait, true);
         self.status.set_text(&format!("Calculating compressed sizes…   Selected: {}", self.paths.len()));
@@ -262,6 +272,7 @@ impl Dialog {
                     Ok(Err(err)) => ui.status.set_text(&format!("Couldn’t prepare the preview: {err}")),
                     Err(_) => ui.status.set_text("Preview stopped unexpectedly. Try another quality setting."),
                 }
+                ui.pick_default();
                 break;
             }
         });
@@ -311,11 +322,37 @@ impl Dialog {
         self.ok.set_label(if replace > 0 { "Replace originals" } else { "OK" });
     }
 
+    fn window(&self) -> Option<gtk::Window> {
+        self.ok.root().and_downcast::<gtk::Window>()
+    }
+
+    // Enter saves copies when there is something to save and closes when there is not. Replacing originals
+    // takes a click or Tab. The focus moves only for the first result, and only if the user has not moved it.
+    fn pick_default(&self) {
+        let Some(win) = self.window() else { return };
+        let preview = self.preview.borrow();
+        let button = match preview.as_ref() {
+            Some(p) if p.count() > 0 && self.replace.is_active() && p.replacements() > 0 => None,
+            Some(p) if p.count() > 0 => Some(&self.ok),
+            _ => Some(&self.close),
+        };
+        win.set_default_widget(button);
+        let untouched = gtk::prelude::GtkWindowExt::focus(&win).is_none_or(|at| at.is_ancestor(&self.format) || at == *self.format.upcast_ref::<gtk::Widget>());
+        if !self.placed.replace(true) && untouched {
+            if let Some(button) = button {
+                button.grab_focus();
+            }
+        }
+    }
+
     fn save(self: &Rc<Self>, tx: relm4::Sender<Msg>) {
         let Some(preview) = self.preview.take() else { return };
         let count = preview.count();
         let replace = self.replace.is_active();
         self.ok.set_visible(false);
+        if let Some(win) = self.window() {
+            win.set_default_widget(None::<&gtk::Widget>);
+        }
         row::set_dot_spin(&self.wait, true);
         self.status.set_text("Saving images…");
         let ui = self.clone();
@@ -338,6 +375,10 @@ impl Dialog {
             row::set_dot_spin(&ui.wait, false);
             ui.status.set_text(&status);
             ui.close.set_label("Close");
+            if let Some(win) = ui.window() {
+                win.set_default_widget(Some(&ui.close));
+            }
+            ui.close.grab_focus();
             tx.emit(Msg::ImagesSaved(status));
         });
     }
@@ -372,6 +413,7 @@ fn compress_window_previews_before_saving() {
         }
     };
     wait(&|| ok.is_sensitive());
+    assert_eq!(win.default_widget().as_ref(), Some(ok.upcast_ref()));
     assert_eq!(model.n_items(), 2);
     let total = model.item(0).and_downcast::<gtk::glib::BoxedAnyObject>().unwrap();
     let file = model.item(1).and_downcast::<gtk::glib::BoxedAnyObject>().unwrap();
@@ -384,6 +426,7 @@ fn compress_window_previews_before_saving() {
     assert_eq!(file.cells[5], "WebP copy");
     quality.set_value(50.0);
     assert!(!ok.is_sensitive());
+    assert!(win.default_widget().is_none());
     assert_eq!(model.n_items(), 0);
     wait(&|| ok.is_sensitive());
     assert!(!dest.exists());
@@ -392,6 +435,7 @@ fn compress_window_previews_before_saving() {
     assert!(!ok.is_sensitive());
     wait(&|| close.label().as_deref() == Some("Close"));
     assert!(matches!(rx.recv_sync(), Some(Msg::ImagesSaved(_))));
+    assert_eq!(win.default_widget().as_ref(), Some(close.upcast_ref()));
     assert_eq!(image::image_dimensions(dest).unwrap(), (120, 90));
     assert!(path.exists());
     win.close();

@@ -344,7 +344,7 @@ impl App {
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         cancel.set_halign(gtk::Align::End);
         let tx = self.tx.clone();
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::UsageCancel(serial)));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::UsageCancel(serial)));
         let tx = self.tx.clone();
         // Closing the window is the same as Cancel.
         window.connect_close_request(move |_| {

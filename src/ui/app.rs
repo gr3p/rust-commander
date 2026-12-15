@@ -1289,7 +1289,8 @@ impl App {
                 } else {
                     Ask::Permanent(paths)
                 });
-                self.ask_confirm(&title, tx);
+                let (action, start) = if trash { ("Move to _Trash", jobs::Start::Action) } else { ("_Delete", jobs::Start::Permanent) };
+                self.ask_confirm(&title, action, start, tx);
             }
             _ => {}
         }

@@ -412,7 +412,8 @@ impl App {
         let trash = rust_commander::ops::on_home_disk(&src);
         self.ask = Some(if trash { Ask::Trash(vec![src]) } else { Ask::Permanent(vec![src]) });
         let title = if trash { format!("Move {name} to trash?") } else { format!("Delete {name} permanently?") };
-        self.ask_confirm(&title, sender.input_sender().clone());
+        let (action, start) = if trash { ("Move to _Trash", super::jobs::Start::Action) } else { ("_Delete", super::jobs::Start::Permanent) };
+        self.ask_confirm(&title, action, start, sender.input_sender().clone());
     }
 
     fn copy_cursor_path(&mut self) {

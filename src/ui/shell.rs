@@ -776,6 +776,17 @@ pub fn on_escape(win: &gtk::Window, action: impl Fn() + 'static) {
     win.add_controller(keys);
 }
 
+/// Enter presses `button` and the focus starts on it. Tab and Shift+Tab reach the other controls.
+/// Called again from an idle, since presenting the window can move the focus to its first control.
+pub fn focus_default(win: &gtk::Window, button: &gtk::Button) {
+    win.set_default_widget(Some(button));
+    button.grab_focus();
+    let button = button.clone();
+    gtk::glib::idle_add_local_once(move || {
+        button.grab_focus();
+    });
+}
+
 pub fn on_click(button: &gtk::Button, action: impl Fn() + 'static) {
     click_after(button, action, false);
 }

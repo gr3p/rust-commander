@@ -75,7 +75,7 @@ impl App {
         let tx = sender.input_sender().clone();
         let (symbolic_ok, name_ok, place_ok, error_ok) = (symbolic.clone(), name_entry.clone(), place_entry.clone(), error.clone());
         let target_ok = target_text.clone();
-        crate::ui::shell::on_click(&ok, move || {
+        crate::ui::shell::on_close_click(&ok, move || {
             let name = name_ok.text().trim().to_string();
             let place = place_ok.text().trim().to_string();
             if let Some(problem) = link_problem(symbolic_ok.is_active(), &name, &place, target_is_file) {
@@ -92,7 +92,7 @@ impl App {
             let tx = tx.clone();
             move || tx.emit(Msg::CancelAsk)
         });
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&ok);
         row.append(&cancel);
@@ -107,7 +107,11 @@ impl App {
         column.append(&story);
         column.append(&error);
         column.append(&row);
+        for entry in [&name_entry, &place_entry] {
+            entry.set_activates_default(true);
+        }
         win.set_child(Some(&column));
+        win.set_default_widget(Some(&ok));
         win.present();
         name_entry.grab_focus();
         self.dialog = Some(win);
@@ -152,20 +156,21 @@ impl App {
         let ok = gtk::Button::with_mnemonic("C_reate");
         let tx = sender.input_sender().clone();
         let kinds_ok = kinds.clone();
-        crate::ui::shell::on_click(&ok, move || tx.emit(Msg::SumKind(kinds_ok.selected() as u8)));
+        crate::ui::shell::on_close_click(&ok, move || tx.emit(Msg::SumKind(kinds_ok.selected() as u8)));
         let cancel = gtk::Button::with_mnemonic("_Cancel");
         let tx = sender.input_sender().clone();
         crate::ui::shell::on_escape(&win, {
             let tx = tx.clone();
             move || tx.emit(Msg::CancelAsk)
         });
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&ok);
         row.append(&cancel);
         column.append(&row);
         win.set_child(Some(&column));
         win.present();
+        crate::ui::shell::focus_default(&win, &ok);
         self.dialog = Some(win);
     }
 
@@ -194,7 +199,7 @@ impl App {
         if exists {
             self.queued = Some(super::Queued::Sum(dest, kind));
             self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite checksum?", sender.input_sender().clone());
+            self.ask_confirm("Overwrite checksum?", "_Overwrite", super::jobs::Start::Cancel, sender.input_sender().clone());
             return;
         }
         self.spawn_sum(dest, kind, sender);
@@ -254,7 +259,7 @@ impl App {
         let ok = gtk::Button::with_mnemonic("_OK");
         let tx = sender.input_sender().clone();
         let (mode_ok, codec_ok) = (mode.clone(), codec.clone());
-        crate::ui::shell::on_click(&ok, move || {
+        crate::ui::shell::on_close_click(&ok, move || {
             tx.emit(Msg::EncodePick { decode: mode_ok.selected() == 1, codec: codec_ok.selected() as u8 });
         });
         let cancel = gtk::Button::with_mnemonic("_Cancel");
@@ -263,13 +268,14 @@ impl App {
             let tx = tx.clone();
             move || tx.emit(Msg::CancelAsk)
         });
-        crate::ui::shell::on_click(&cancel, move || tx.emit(Msg::CancelAsk));
+        crate::ui::shell::on_close_click(&cancel, move || tx.emit(Msg::CancelAsk));
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.append(&ok);
         row.append(&cancel);
         column.append(&row);
         win.set_child(Some(&column));
         win.present();
+        crate::ui::shell::focus_default(&win, &ok);
         self.dialog = Some(win);
     }
 

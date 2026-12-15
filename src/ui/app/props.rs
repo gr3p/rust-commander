@@ -141,6 +141,7 @@ impl App {
             });
         }
         win.present();
+        crate::ui::shell::focus_default(&win, &ok);
         self.dialog = Some(win);
     }
 }

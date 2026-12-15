@@ -212,7 +212,7 @@ pub fn add_dialog(parent: &gtk::Window, title: &str, path: &str, sender: &relm4:
     let entry_ok = entry.clone();
     let path_ok = path_entry.clone();
     let target_ok = save_target.clone();
-    super::shell::on_click(&ok, move || {
+    super::shell::on_close_click(&ok, move || {
         tx_ok.emit(Msg::HotlistAdded(
             entry_ok.text().to_string(),
             path_ok.text().to_string(),
@@ -224,7 +224,7 @@ pub fn add_dialog(parent: &gtk::Window, title: &str, path: &str, sender: &relm4:
     let tx_cancel = sender.clone();
     let tx_esc = sender.clone();
     super::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-    super::shell::on_click(&cancel, move || tx_cancel.emit(Msg::CancelAsk));
+    super::shell::on_close_click(&cancel, move || tx_cancel.emit(Msg::CancelAsk));
     row.append(&ok);
     row.append(&cancel);
     column.append(&entry);
@@ -233,6 +233,8 @@ pub fn add_dialog(parent: &gtk::Window, title: &str, path: &str, sender: &relm4:
     column.append(&save_target);
     column.append(&row);
     win.set_child(Some(&column));
+    path_entry.set_activates_default(true);
+    win.set_default_widget(Some(&ok));
     entry.grab_focus();
     win
 }
@@ -286,14 +288,14 @@ pub fn configure(parent: &gtk::Window, marks: Vec<Bookmark>, sender: &relm4::Sen
     let ok = gtk::Button::with_mnemonic("_OK");
     let cancel = gtk::Button::with_mnemonic("_Cancel");
     let state_ok = state.clone();
-    super::shell::on_click(&ok, move || {
+    super::shell::on_close_click(&ok, move || {
         write_back(&state_ok);
         state_ok.sender.emit(Msg::HotlistStored(state_ok.draft.borrow().clone()));
     });
     let tx_cancel = sender.clone();
     let tx_esc = sender.clone();
     super::shell::on_escape(&win, move || tx_esc.emit(Msg::CancelAsk));
-    super::shell::on_click(&cancel, move || tx_cancel.emit(Msg::CancelAsk));
+    super::shell::on_close_click(&cancel, move || tx_cancel.emit(Msg::CancelAsk));
     save_row.append(&ok);
     save_row.append(&cancel);
     column.append(&scroll);
@@ -304,6 +306,7 @@ pub fn configure(parent: &gtk::Window, marks: Vec<Bookmark>, sender: &relm4::Sen
     column.append(&tools);
     column.append(&save_row);
     win.set_child(Some(&column));
+    win.set_default_widget(Some(&ok));
     if !draft.borrow().is_empty() {
         current.set(Some(0));
     }
