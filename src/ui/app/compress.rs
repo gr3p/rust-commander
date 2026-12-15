@@ -37,6 +37,7 @@ struct Dialog {
     copy: gtk::CheckButton,
     replace: gtk::CheckButton,
     status: gtk::Label,
+    saving: gtk::Label,
     wait: gtk::DrawingArea,
     scroll: gtk::ScrolledWindow,
     rows: gtk::gio::ListStore,
@@ -71,6 +72,7 @@ impl SizeRow {
 
 fn size_table(rows: &gtk::gio::ListStore) -> gtk::ColumnView {
     let view = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(rows.clone()))));
+    view.add_css_class("size-table");
     view.set_show_column_separators(false);
     view.set_show_row_separators(false);
     for (index, title) in ["Image", "From", "", "To", "Reduction", "Action"].into_iter().enumerate() {
@@ -152,17 +154,22 @@ fn show(parent: &gtk::Window, paths: Vec<PathBuf>, tx: relm4::Sender<Msg>) -> gt
     let scroll = gtk::ScrolledWindow::builder().min_content_height(160).vexpand(true).child(&size_table(&rows)).build();
     column.append(&scroll);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    buttons.set_halign(gtk::Align::End);
+    let saving = gtk::Label::new(None);
+    saving.set_xalign(0.0);
+    saving.set_hexpand(true);
+    saving.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    saving.add_css_class("heading");
     let close = gtk::Button::with_label("Cancel");
     let ok = gtk::Button::with_label("OK");
     ok.add_css_class("suggested-action");
+    buttons.append(&saving);
     buttons.append(&close);
     buttons.append(&ok);
     column.append(&buttons);
     win.set_child(Some(&column));
 
     let ui = Rc::new(Dialog {
-        paths: Arc::new(paths), quality, format, copy, replace, status, wait, scroll, rows, ok, close,
+        paths: Arc::new(paths), quality, format, copy, replace, status, saving, wait, scroll, rows, ok, close,
         preview: RefCell::new(None), generation: Arc::new(AtomicU64::new(0)), running: Cell::new(false),
         placed: Cell::new(false),
     });
@@ -234,6 +241,7 @@ impl Dialog {
             win.set_default_widget(None::<&gtk::Widget>);
         }
         self.rows.remove_all();
+        self.saving.set_text("");
         row::set_dot_spin(&self.wait, true);
         self.status.set_text(&format!("Calculating compressed sizes…   Selected: {}", self.paths.len()));
         if self.running.replace(true) {
@@ -306,6 +314,7 @@ impl Dialog {
             rows.push(gtk::glib::BoxedAnyObject::new(row));
         }
         self.rows.splice(0, self.rows.n_items(), &rows);
+        self.saving.set_text(&reduction(p.before, p.after));
         let replace = if replacing { p.replacements() } else { 0 };
         let mut status = if p.count() == 0 {
             "Nothing to save. Try a lower quality or WebP.".to_string()
@@ -362,7 +371,8 @@ impl Dialog {
                 preview.save(replace, || generation.load(Ordering::Relaxed) == u64::MAX)
             }).await;
             let status = match result {
-                Ok((saved, details)) => {
+                Ok(compress::Saved { count: saved, before, after, details }) => {
+                    ui.saving.set_text(&reduction(before, after));
                     let log = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar)
                         .left_margin(8).right_margin(8).top_margin(8).bottom_margin(8).pixels_below_lines(4).build();
                     log.buffer().set_text(&details.join("\n"));
@@ -382,6 +392,15 @@ impl Dialog {
             tx.emit(Msg::ImagesSaved(status));
         });
     }
+}
+
+// Shown under the table, so a long batch needs no scrolling to its Total row.
+fn reduction(before: u64, after: u64) -> String {
+    if after >= before {
+        return String::new();
+    }
+    let saved = before - after;
+    format!("Total reduction: {} of {} ({:.1}%)", gtk::glib::format_size(saved), gtk::glib::format_size(before), saved as f64 * 100.0 / before as f64)
 }
 
 #[test]
@@ -404,7 +423,8 @@ fn compress_window_previews_before_saving() {
     let table = scroll.child().and_downcast::<gtk::ColumnView>().unwrap();
     let model = table.model().unwrap();
     let ok = buttons.last_child().and_downcast::<gtk::Button>().unwrap();
-    let close = buttons.first_child().and_downcast::<gtk::Button>().unwrap();
+    let close = ok.prev_sibling().and_downcast::<gtk::Button>().unwrap();
+    let saving = close.prev_sibling().and_downcast::<gtk::Label>().unwrap();
     let wait = |ready: &dyn Fn() -> bool| {
         let start = std::time::Instant::now();
         while !ready() {
@@ -424,6 +444,7 @@ fn compress_window_previews_before_saving() {
     assert_eq!(file.cells[1..5], total.cells[1..5]);
     assert!(file.cells[4].contains('%'));
     assert_eq!(file.cells[5], "WebP copy");
+    assert!(saving.text().starts_with("Total reduction: "));
     quality.set_value(50.0);
     assert!(!ok.is_sensitive());
     assert!(win.default_widget().is_none());

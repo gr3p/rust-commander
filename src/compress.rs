@@ -48,6 +48,14 @@ pub struct Preview {
     pub after: u64,
 }
 
+/// What a save wrote. `before` and `after` cover only the images that were saved.
+pub struct Saved {
+    pub count: usize,
+    pub before: u64,
+    pub after: u64,
+    pub details: Vec<String>,
+}
+
 pub fn supported(path: &Path) -> bool {
     matches!(ImageFormat::from_path(path), Ok(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
         | ImageFormat::Bmp | ImageFormat::Gif | ImageFormat::Tiff))
@@ -215,9 +223,8 @@ impl Preview {
         self.items.iter().filter(|item| !item.converted).count()
     }
 
-    pub fn save(mut self, replace: bool, cancelled: impl Fn() -> bool) -> (usize, Vec<String>) {
-        let mut saved = 0;
-        let mut details = Vec::new();
+    pub fn save(mut self, replace: bool, cancelled: impl Fn() -> bool) -> Saved {
+        let mut saved = Saved { count: 0, before: 0, after: 0, details: Vec::new() };
         let mut names = HashMap::new();
         for item in self.items {
             if cancelled() {
@@ -225,14 +232,16 @@ impl Preview {
             }
             match item.publish(&mut self.scratch, replace && !item.converted, &mut names, &cancelled) {
                 Ok(path) => {
-                    saved += 1;
-                    details.push(format!("Saved {}", path.display()));
+                    saved.count += 1;
+                    saved.before += item.original.len();
+                    saved.after += item.len;
+                    saved.details.push(format!("Saved {}", path.display()));
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted && cancelled() => break,
-                Err(err) => details.push(format!("Couldn’t save {}: {err}", item.path.display())),
+                Err(err) => saved.details.push(format!("Couldn’t save {}: {err}", item.path.display())),
             }
         }
-        (saved, details)
+        saved
     }
 }
 
@@ -306,14 +315,14 @@ mod tests {
         let second = dir.path().join("photo-compressed-2.webp");
         let third = dir.path().join("photo-compressed-3.webp");
         fs::write(&second, b"existing").unwrap();
-        let (saved, details) = Preview::build(&paths, DEFAULT, || false).unwrap().save(true, || false);
+        let Saved { count: saved, details, .. } = Preview::build(&paths, DEFAULT, || false).unwrap().save(true, || false);
         assert_eq!(saved, 2, "{details:?}");
         assert!(details[1].contains("already exists"));
         assert_eq!(fs::read(&second).unwrap(), b"existing");
         assert!(first.is_file() && third.is_file());
         assert!(!dir.path().join("photo-compressed-4.webp").exists());
         let retry = Preview::build(&paths[..1], DEFAULT, || false).unwrap();
-        assert_eq!(retry.save(false, || false).0, 0);
+        assert_eq!(retry.save(false, || false).count, 0);
     }
 
     #[test]
@@ -344,7 +353,7 @@ mod tests {
         assert_eq!(preview.replacements(), 0);
         let total = preview.after;
         assert!(total < preview.before);
-        let (saved, details) = preview.save(true, || false);
+        let Saved { count: saved, details, .. } = preview.save(true, || false);
         assert_eq!(saved, 3, "{details:?}");
         let mut actual = 0;
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
@@ -370,9 +379,9 @@ mod tests {
         let smaller = Preview::build(paths, Options { quality: 20, webp: false }, || false).unwrap();
         assert!(smaller.after > 0 && smaller.after < preview.after);
         let webp = Preview::build(paths, Options { webp: true, ..DEFAULT }, || false).unwrap();
-        assert_eq!(webp.save(true, || false).0, 1);
+        assert_eq!(webp.save(true, || false).count, 1);
         let len = preview.after;
-        assert_eq!(preview.save(true, || false).0, 1);
+        assert_eq!(preview.save(true, || false).count, 1);
         assert_eq!(fs::metadata(&path).unwrap().len(), len);
         for file in [path, dir.path().join("photo-compressed.webp")] {
             let mut decoder = ImageReader::open(file).unwrap().into_decoder().unwrap();
@@ -390,22 +399,22 @@ mod tests {
         DynamicImage::ImageRgba8(image.clone()).write_with_encoder(encoder).unwrap();
         let preview = || Preview::build(std::slice::from_ref(&path), DEFAULT, || false).unwrap();
         let original = fs::read(&path).unwrap();
-        assert_eq!(preview().save(true, || true).0, 0);
+        assert_eq!(preview().save(true, || true).count, 0);
         let started = std::cell::Cell::new(false);
-        let (saved, details) = preview().save(true, || started.replace(true));
+        let Saved { count: saved, details, .. } = preview().save(true, || started.replace(true));
         assert_eq!(saved, 0);
         assert!(details.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert_eq!(preview().save(false, || false).0, 1);
+        assert_eq!(preview().save(false, || false).count, 1);
         let dest = dir.path().join("test-compressed.png");
         assert_eq!(image::open(&dest).unwrap().into_rgba8(), image);
         fs::write(&dest, "existing").unwrap();
-        assert_eq!(preview().save(false, || false).0, 0);
+        assert_eq!(preview().save(false, || false).count, 0);
         assert_eq!(fs::read(&dest).unwrap(), b"existing");
         assert_eq!(fs::read(&path).unwrap(), original);
         let stale = preview();
         fs::write(&path, "changed after preview").unwrap();
-        assert_eq!(stale.save(true, || false).0, 0);
+        assert_eq!(stale.save(true, || false).count, 0);
         assert_eq!(fs::read(&path).unwrap(), b"changed after preview");
     }
 
@@ -438,7 +447,7 @@ mod tests {
         fs::write(&path, &*bytes).unwrap();
         let preview = Preview::build(std::slice::from_ref(&path), DEFAULT, || false).unwrap();
         assert_eq!(preview.replacements(), 1, "{:?}", preview.details);
-        assert_eq!(preview.save(true, || false).0, 1);
+        assert_eq!(preview.save(true, || false).count, 1);
         let saved = image::open(&path).unwrap().into_rgba8();
         assert_eq!(saved.dimensions(), image.dimensions());
         assert!(saved.pixels().zip(image.pixels()).all(|(a, b)| a[3] == b[3]));

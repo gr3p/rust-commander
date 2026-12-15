@@ -816,6 +816,12 @@ columnview > header > button:first-child {{
   padding: 0;
   margin: 0;
 }}
+columnview.size-table > listview > row > cell:first-child {{
+  padding: {cell_pad};
+}}
+columnview.size-table > header > button:first-child {{
+  padding: {head_pad};
+}}
 listview > row:selected,
 listview row:selected {{
   background: {rsel};
