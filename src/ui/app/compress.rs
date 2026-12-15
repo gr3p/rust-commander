@@ -53,7 +53,11 @@ struct SizeRow {
     cells: [String; 6],
     tooltip: String,
     total: bool,
+    // CSS class for the last column after saving: green for saved, red for failed.
+    tone: &'static str,
 }
+
+const TONES: [&str; 2] = ["result-ok", "result-failed"];
 
 impl SizeRow {
     fn measured(name: &str, from: u64, to: u64, action: Option<&str>) -> Self {
@@ -66,6 +70,7 @@ impl SizeRow {
             cells: [name.into(), gtk::glib::format_size(from).into(), "→".into(), gtk::glib::format_size(to).into(), reduction, action.unwrap_or_default().into()],
             tooltip: format!("{name}\n{from} bytes → {to} bytes"),
             total: action.is_none(),
+            tone: "",
         }
     }
 }
@@ -100,6 +105,14 @@ fn size_table(rows: &gtk::gio::ListStore) -> gtk::ColumnView {
                 label.add_css_class("heading");
             } else {
                 label.remove_css_class("heading");
+            }
+            if index == 5 {
+                for tone in TONES {
+                    label.remove_css_class(tone);
+                }
+                if !row.tone.is_empty() {
+                    label.add_css_class(row.tone);
+                }
             }
         });
         let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
@@ -309,6 +322,7 @@ impl Dialog {
                     cells: [detail.name.clone(), "—".into(), String::new(), "—".into(), "Unavailable".into(), "Skip".into()],
                     tooltip: format!("{}\n{err}", detail.name),
                     total: false,
+                    tone: "",
                 },
             };
             rows.push(gtk::glib::BoxedAnyObject::new(row));
@@ -357,6 +371,7 @@ impl Dialog {
     fn save(self: &Rc<Self>, tx: relm4::Sender<Msg>) {
         let Some(preview) = self.preview.take() else { return };
         let count = preview.count();
+        let planned = preview.details.clone();
         let replace = self.replace.is_active();
         self.ok.set_visible(false);
         if let Some(win) = self.window() {
@@ -370,20 +385,33 @@ impl Dialog {
             let result = gtk::gio::spawn_blocking(move || {
                 preview.save(replace, || generation.load(Ordering::Relaxed) == u64::MAX)
             }).await;
-            let status = match result {
-                Ok(compress::Saved { count: saved, before, after, details }) => {
-                    ui.saving.set_text(&reduction(before, after));
-                    let log = gtk::TextView::builder().editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar)
-                        .left_margin(8).right_margin(8).top_margin(8).bottom_margin(8).pixels_below_lines(4).build();
-                    log.buffer().set_text(&details.join("\n"));
-                    ui.scroll.set_child(Some(&log));
-                    let action = if ui.generation.load(Ordering::Relaxed) == u64::MAX && saved < count { "cancelled, saved" } else { "saved" };
-                    format!("Image Compress: {action} {saved} of {count}. Skipped in preview: {}.", ui.paths.len() - count)
+            let mut complete = false;
+            let (status, failures) = match result {
+                Ok(saved) => {
+                    complete = saved.count == count;
+                    ui.saving.set_text(&reduction(saved.before, saved.after));
+                    let failures = ui.show_results(&planned, &saved);
+                    let action = if ui.generation.load(Ordering::Relaxed) == u64::MAX && saved.count < count { "cancelled, saved" } else { "saved" };
+                    let status = format!("Image Compress: {action} {} of {count}. Skipped in preview: {}.", saved.count, ui.paths.len() - count);
+                    (status, failures)
                 }
-                Err(_) => "Saving stopped unexpectedly. Check the output files before retrying.".into(),
+                Err(_) => ("Saving stopped unexpectedly. Check the output files before retrying.".into(), vec![String::new()]),
             };
             row::set_dot_spin(&ui.wait, false);
-            ui.status.set_text(&status);
+            let mut shown = status.clone();
+            for failure in failures.iter().filter(|line| !line.is_empty()).take(3) {
+                shown.push('\n');
+                shown.push_str(failure);
+            }
+            if failures.len() > 3 {
+                shown.push_str(&format!("\n…and {} more. Hover a red row for the reason.", failures.len() - 3));
+            }
+            ui.status.set_text(&shown);
+            if !failures.is_empty() {
+                ui.status.add_css_class(TONES[1]);
+            } else if complete {
+                ui.status.add_css_class(TONES[0]);
+            }
             ui.close.set_label("Close");
             if let Some(win) = ui.window() {
                 win.set_default_widget(Some(&ui.close));
@@ -391,6 +419,54 @@ impl Dialog {
             ui.close.grab_focus();
             tx.emit(Msg::ImagesSaved(status));
         });
+    }
+}
+
+impl Dialog {
+    // The preview table again, with the outcome in the last column. Returns one line per failed image.
+    fn show_results(&self, planned: &[compress::PreviewRow], saved: &compress::Saved) -> Vec<String> {
+        let outcome: std::collections::HashMap<usize, &Result<PathBuf, String>> = saved.results.iter().map(|(row, result)| (*row, result)).collect();
+        let mut rows = Vec::with_capacity(planned.len() + 1);
+        let mut failures = Vec::new();
+        if saved.count > 0 {
+            let mut total = SizeRow::measured("Total", saved.before, saved.after, None);
+            total.cells[5] = format!("{} saved", saved.count);
+            total.tone = TONES[0];
+            rows.push(total);
+        }
+        for (at, detail) in planned.iter().enumerate() {
+            let row = match (&detail.result, outcome.get(&at)) {
+                (Ok(m), Some(Ok(path))) => {
+                    let mut row = SizeRow::measured(&detail.name, m.before, m.after, Some("Saved"));
+                    row.tooltip = format!("{}\nSaved as {}\n{} bytes → {} bytes", detail.name, path.display(), m.before, m.after);
+                    row.tone = TONES[0];
+                    row
+                }
+                (Ok(m), Some(Err(err))) => {
+                    failures.push(format!("Couldn’t save {}: {err}", detail.name));
+                    let mut row = SizeRow::measured(&detail.name, m.before, m.after, Some("Failed"));
+                    row.tooltip = format!("{}\n{err}", detail.name);
+                    row.tone = TONES[1];
+                    row
+                }
+                // Planned but not reached: saving was cancelled first.
+                (Ok(m), None) if m.after < m.before => SizeRow::measured(&detail.name, m.before, m.after, Some("Not saved")),
+                (Ok(m), None) => SizeRow::measured(&detail.name, m.before, m.after, Some("Skipped")),
+                (Err(err), _) => SizeRow {
+                    cells: [detail.name.clone(), "—".into(), String::new(), "—".into(), "Unavailable".into(), "Skipped".into()],
+                    tooltip: format!("{}\n{err}", detail.name),
+                    total: false,
+                    tone: "",
+                },
+            };
+            rows.push(row);
+        }
+        let rows: Vec<_> = rows.into_iter().map(gtk::glib::BoxedAnyObject::new).collect();
+        self.rows.splice(0, self.rows.n_items(), &rows);
+        if let Some(column) = self.scroll.child().and_downcast::<gtk::ColumnView>().and_then(|view| view.columns().item(5)).and_downcast::<gtk::ColumnViewColumn>() {
+            column.set_title(Some("Result"));
+        }
+        failures
     }
 }
 
@@ -456,6 +532,10 @@ fn compress_window_previews_before_saving() {
     assert!(!ok.is_sensitive());
     wait(&|| close.label().as_deref() == Some("Close"));
     assert!(matches!(rx.recv_sync(), Some(Msg::ImagesSaved(_))));
+    let saved = model.item(1).and_downcast::<gtk::glib::BoxedAnyObject>().unwrap();
+    let saved = saved.borrow::<SizeRow>();
+    assert_eq!((saved.cells[5].as_str(), saved.tone), ("Saved", TONES[0]));
+    drop(saved);
     assert_eq!(win.default_widget().as_ref(), Some(close.upcast_ref()));
     assert_eq!(image::image_dimensions(dest).unwrap(), (120, 90));
     assert!(path.exists());

@@ -1145,6 +1145,12 @@ button.menu-row label.menu-key {{
 .audio-message {{
   color: {red};
 }}
+.result-ok {{
+  color: {green};
+}}
+.result-failed {{
+  color: {red};
+}}
 .audio-time {{
   font-feature-settings: "tnum";
 }}
@@ -1412,6 +1418,7 @@ entry:focus-within {{
         dim = p.dim,
         soft = mix(&p.dim, &p.foreground, 0.4),
         red = p.red,
+        green = p.green,
         blue = p.blue,
         title_px = (f64::from(s.font_px) * 1.5).round() as u32,
         radius = s.radius,

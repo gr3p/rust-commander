@@ -24,15 +24,16 @@ struct Item {
     converted: bool,
     offset: u64,
     len: u64,
+    row: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PreviewRow {
     pub name: String,
     pub result: Result<Measurement, String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Measurement {
     pub before: u64,
     pub after: u64,
@@ -49,11 +50,12 @@ pub struct Preview {
 }
 
 /// What a save wrote. `before` and `after` cover only the images that were saved.
+/// `results` holds one entry per image it tried: the row in `Preview::details` and the file written, or why not.
 pub struct Saved {
     pub count: usize,
     pub before: u64,
     pub after: u64,
-    pub details: Vec<String>,
+    pub results: Vec<(usize, Result<PathBuf, String>)>,
 }
 
 pub fn supported(path: &Path) -> bool {
@@ -209,7 +211,8 @@ impl Preview {
             }
             preview.scratch.write_all(&bytes)?;
             preview.before += original.len();
-            preview.items.push(Item { path: path.clone(), original, converted, offset: preview.after, len });
+            let row = preview.details.len() - 1;
+            preview.items.push(Item { path: path.clone(), original, converted, offset: preview.after, len, row });
             preview.after += len;
         }
         Ok(preview)
@@ -224,7 +227,7 @@ impl Preview {
     }
 
     pub fn save(mut self, replace: bool, cancelled: impl Fn() -> bool) -> Saved {
-        let mut saved = Saved { count: 0, before: 0, after: 0, details: Vec::new() };
+        let mut saved = Saved { count: 0, before: 0, after: 0, results: Vec::new() };
         let mut names = HashMap::new();
         for item in self.items {
             if cancelled() {
@@ -235,10 +238,10 @@ impl Preview {
                     saved.count += 1;
                     saved.before += item.original.len();
                     saved.after += item.len;
-                    saved.details.push(format!("Saved {}", path.display()));
+                    saved.results.push((item.row, Ok(path)));
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted && cancelled() => break,
-                Err(err) => saved.details.push(format!("Couldn’t save {}: {err}", item.path.display())),
+                Err(err) => saved.results.push((item.row, Err(err.to_string()))),
             }
         }
         saved
@@ -315,9 +318,10 @@ mod tests {
         let second = dir.path().join("photo-compressed-2.webp");
         let third = dir.path().join("photo-compressed-3.webp");
         fs::write(&second, b"existing").unwrap();
-        let Saved { count: saved, details, .. } = Preview::build(&paths, DEFAULT, || false).unwrap().save(true, || false);
-        assert_eq!(saved, 2, "{details:?}");
-        assert!(details[1].contains("already exists"));
+        let Saved { count: saved, results, .. } = Preview::build(&paths, DEFAULT, || false).unwrap().save(true, || false);
+        assert_eq!(saved, 2, "{results:?}");
+        assert!(results[1].1.as_ref().unwrap_err().contains("already exists"));
+        assert_eq!(results.iter().map(|(row, _)| *row).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(fs::read(&second).unwrap(), b"existing");
         assert!(first.is_file() && third.is_file());
         assert!(!dir.path().join("photo-compressed-4.webp").exists());
@@ -353,8 +357,8 @@ mod tests {
         assert_eq!(preview.replacements(), 0);
         let total = preview.after;
         assert!(total < preview.before);
-        let Saved { count: saved, details, .. } = preview.save(true, || false);
-        assert_eq!(saved, 3, "{details:?}");
+        let Saved { count: saved, results, .. } = preview.save(true, || false);
+        assert_eq!(saved, 3, "{results:?}");
         let mut actual = 0;
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
             assert_eq!(fs::read(&paths[i]).unwrap(), originals[i]);
@@ -401,9 +405,9 @@ mod tests {
         let original = fs::read(&path).unwrap();
         assert_eq!(preview().save(true, || true).count, 0);
         let started = std::cell::Cell::new(false);
-        let Saved { count: saved, details, .. } = preview().save(true, || started.replace(true));
+        let Saved { count: saved, results, .. } = preview().save(true, || started.replace(true));
         assert_eq!(saved, 0);
-        assert!(details.is_empty());
+        assert!(results.is_empty());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(preview().save(false, || false).count, 1);
         let dest = dir.path().join("test-compressed.png");

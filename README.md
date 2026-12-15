@@ -37,6 +37,8 @@ Early release (0.2): expect rough edges, and please [report them](https://github
 
 - **See before you open.** Preview text, images and thumbnails right next to your files, and edit in place.
 
+- **Shrink your images.** Mark a batch of photos, press Ctrl+Shift+I and see what each one would save before anything is written. JPEG, PNG and WebP keep their format, BMP, GIF and TIFF become WebP, and you choose between compressed copies or replacing the originals. Afterwards every image shows green for saved or red for failed, with the total saved at the bottom.
+
 - **Music built in.** Press Ctrl+Q on a song and it plays in the other panel, with its cover, tags, a seek bar, volume and a visualizer in your theme's colors. The playlist is the folder, or the songs you marked and sent from the right-click menu, with next, previous, shuffle and repeat. Fold it into a small player under a panel and keep working. mp3, flac, ogg, opus, wav, aac, m4a and aiff are decoded by the program itself and played through ALSA, so PipeWire and PulseAudio work. The keys are under Music below.
 
 - **Archives without the fuss.** Pack and unpack zip, 7z, rar and tar, and verify files with checksums.
@@ -225,11 +227,11 @@ Auto column size is on by default and fits the columns to the panel as it is res
 
 ### Image Compress
 
-Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl+Shift+I** or choose **Image Compress** in F1. The preview shows the original size, compressed size, reduction and planned action for each image. Hover over a row for exact byte counts or the reason it was skipped. Move the slider left for smaller files (normal quality: 82). The totals cover only images that will shrink. Copies use extra disk space because you keep both versions.
+Mark images with Space or Insert, or place the cursor on one image. Press **Ctrl+Shift+I** or choose **Image Compress** in F1. The preview shows the original size, compressed size, reduction and planned action for each image. Hover over a row for exact byte counts or the reason it was skipped. Move the slider left for smaller files (normal quality: 82). The totals cover only images that will shrink, and the total reduction is shown at the bottom left. Copies use extra disk space because you keep both versions. Enter saves copies when there is something to save and closes the dialog when there is not; replacing originals takes a click or Tab.
 
 JPEG and WebP use lossy compression. PNG stays lossless; the slider changes compression effort. BMP, still GIF and single-page TIFF are converted to WebP. You can also choose WebP for the whole selection. Image dimensions are preserved, as are EXIF and ICC profiles where supported. Other metadata may be lost. Animated images, multi-page TIFFs and inputs over 48 MiB are skipped.
 
-**Create copies** is the default. Copies go beside the source as `name-compressed.ext`. If several images in the same batch would produce the same name, the next copies get `-2`, `-3` and so on. A file already on disk is never overwritten or numbered around: that copy is reported as a conflict. **Replace originals** is permanent and applies only when the format stays the same. A format change always creates a copy. Escape cancels pending work; files already saved remain in place.
+**Create copies** is the default. Copies go beside the source as `name-compressed.ext`. If several images in the same batch would produce the same name, the next copies get `-2`, `-3` and so on. A file already on disk is never overwritten or numbered around: that copy is reported as a conflict. **Replace originals** is permanent and applies only when the format stays the same. A format change always creates a copy. Escape cancels pending work; files already saved remain in place. When saving is done, the same table shows the result per image: **Saved** in green, **Failed** in red with the reason on hover.
 
 ### Comparing and synchronizing
 
