@@ -75,7 +75,7 @@ impl App {
     }
 }
 
-// Disk info, Edit, the path field, the drive tip, F8, a file name check and F7 on a mount that goes silent, through the real message loop. The silence lasts while the file
+// Disk info, Edit, the path field, the drive tip, F8, a file name check, F7 and Properties on a mount that goes silent, through the real message loop. The silence lasts while the file
 // named by RUST_COMMANDER_SMOKE_NETFS_HANG exists (scripts/slowfs.py --hang-file); each call must return at once,
 // and its answer must still arrive once the mount speaks again.
 static SMOKE_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -265,14 +265,26 @@ impl App {
                     return;
                 }
                 self.close_dialog();
+                // Properties stat the item under the cursor, still the folder s.
+                hang(&marker);
+                let start = Instant::now();
+                self.show_properties(sender);
+                quick("Properties", start);
                 SMOKE_PHASE.store(11, Ordering::Relaxed);
+            }
+            11 => {
+                if !self.dialog.as_ref().is_some_and(|win| win.title().as_deref() == Some("Properties")) {
+                    return;
+                }
+                self.close_dialog();
+                SMOKE_PHASE.store(12, Ordering::Relaxed);
             }
             _ => {
                 // Threads still asking the mount hold the exit until it speaks again.
                 if marker.exists() {
                     return;
                 }
-                println!("SMOKE_NET_OK disk info, Edit, the path field, the drive tip, F8, the checksum name check and F7 answered while the mount was silent");
+                println!("SMOKE_NET_OK disk info, Edit, the path field, the drive tip, F8, the checksum name check, F7 and Properties answered while the mount was silent");
                 std::process::exit(0);
             }
         }

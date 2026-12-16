@@ -85,6 +85,8 @@ pub enum Msg {
     // F7, a new file or Shift+F6 in this pane and folder, done on a thread. An error has a dialog title, or None
     // for the status line.
     Made(usize, std::path::PathBuf, Result<(), (Option<&'static str>, String)>),
+    // Properties of the item under the cursor and an image's size, read on a thread.
+    PropsRead(u64, Result<(rust_commander::props::Facts, Option<(u32, u32)>), String>),
     // Whether the trash can take what F8 is about to delete. Asked on a thread, since it stats each item.
     DeleteTarget(u64, bool),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),

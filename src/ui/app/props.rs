@@ -13,18 +13,42 @@ use super::App;
 use crate::ui::msg::Msg;
 
 impl App {
+    // The facts and an image's size are read on a thread, so a silent network disk cannot hold the window.
+    // The dialog opens with the answer, while the cursor is still on that item and no other dialog has opened.
     pub(in crate::ui::app) fn show_properties(&mut self, sender: &ComponentSender<Self>) {
         let Some(path) = self.cursor_path() else {
             self.status = "Select a file or folder to see its properties.".into();
             return;
         };
-        let facts = match props::read(&path) {
-            Ok(facts) => facts,
-            Err(err) => {
-                self.status = format!("Couldn’t read properties for {}: {err}", path.display());
-                return;
-            }
-        };
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        self.props_wait = Some(super::PropsWait { generation, path: path.clone(), dialog: self.dialog.clone() });
+        self.paint_wait();
+        self.background(sender, move || {
+            let image = path.file_name().is_some_and(|name| rust_commander::imageview::is_image(&name.to_string_lossy()));
+            let read = props::read(&path)
+                .map(|facts| (facts, image.then(|| props::dimensions(&path)).flatten()))
+                .map_err(|err| format!("Couldn’t read properties for {}: {err}", path.display()));
+            Msg::PropsRead(generation, read)
+        });
+    }
+
+    pub(in crate::ui::app) fn props_read(&mut self, generation: u64, read: Result<(Facts, Option<(u32, u32)>), String>, sender: &ComponentSender<Self>) {
+        let Some(wait) = self.props_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        if self.cursor_path().as_ref() != Some(&wait.path) {
+            return;
+        }
+        if self.dialog.as_ref().is_some_and(|win| win.is_visible() && Some(win) != wait.dialog.as_ref()) {
+            return;
+        }
+        match read {
+            Ok((facts, size)) => self.open_properties(wait.path, facts, size, sender),
+            Err(err) => self.status = err,
+        }
+    }
+
+    fn open_properties(&mut self, path: std::path::PathBuf, facts: Facts, size: Option<(u32, u32)>, sender: &ComponentSender<Self>) {
         self.close_dialog();
         let tx = sender.input_sender().clone();
         let win = gtk::Window::new();
@@ -50,7 +74,7 @@ impl App {
         notebook.append_page(&scrolled(&facts_grid), Some(&gtk::Label::new(Some("Properties"))));
         let (attr_page, octal, owner, group, uids, gids) = attr_page(&facts);
         notebook.append_page(&scrolled(&attr_page), Some(&gtk::Label::new(Some("Attributes"))));
-        notebook.append_page(&scrolled(&details_page(&path, &name, mime.as_str())), Some(&gtk::Label::new(Some("Details"))));
+        notebook.append_page(&scrolled(&details_page(mime.as_str(), size)), Some(&gtk::Label::new(Some("Details"))));
         notebook.connect_switch_page(|notebook, page, _| {
             if let Some(tab) = notebook.tab_label(page) {
                 crate::ui::shell::blink_tab(&tab);
@@ -86,6 +110,7 @@ impl App {
         let error_ok = error.clone();
         let tx_ok = tx.clone();
         let win_ok = win.clone();
+        let ok_weak = ok.downgrade();
         crate::ui::shell::on_close_click(&ok, move || {
             if facts.symlink {
                 win_ok.close();
@@ -116,23 +141,41 @@ impl App {
                 win_ok.close();
                 return;
             }
-            if mode != facts.mode || uid != facts.uid || gid != facts.gid {
-                if let Err(err) = props::apply(&path, &facts, mode, uid, gid) {
-                    error_ok.set_text(&err.to_string());
-                    error_ok.set_visible(true);
+            // chmod, chown and the time go to the disk, so they run on a thread like the read did.
+            let Some(button) = ok_weak.upgrade() else { return };
+            button.set_sensitive(false);
+            let (path, facts) = (path.clone(), facts.clone());
+            let (done_tx, done_rx) = relm4::channel::<Result<(), String>>();
+            std::thread::spawn(move || {
+                let saved = (|| {
+                    if mode != facts.mode || uid != facts.uid || gid != facts.gid {
+                        props::apply(&path, &facts, mode, uid, gid)?;
+                    }
+                    if let Some(secs) = stamp {
+                        props::set_modified(&path, secs)?;
+                    }
+                    Ok::<(), std::io::Error>(())
+                })();
+                done_tx.emit(saved.map_err(|err| err.to_string()));
+            });
+            let (error_ok, tx_ok, win_ok) = (error_ok.clone(), tx_ok.clone(), win_ok.downgrade());
+            gtk::glib::spawn_future_local(async move {
+                let Some(saved) = done_rx.recv().await else { return };
+                button.set_sensitive(true);
+                // Saved after the dialog was closed: refresh, but do not close whatever dialog is open now.
+                if !win_ok.upgrade().is_some_and(|win| win.is_visible()) {
                     tx_ok.emit(Msg::RefreshActive);
                     return;
                 }
-            }
-            if let Some(secs) = stamp {
-                if let Err(err) = props::set_modified(&path, secs) {
-                    error_ok.set_text(&err.to_string());
-                    error_ok.set_visible(true);
-                    tx_ok.emit(Msg::RefreshActive);
-                    return;
+                match saved {
+                    Ok(()) => tx_ok.emit(Msg::PropsSaved),
+                    Err(err) => {
+                        error_ok.set_text(&err);
+                        error_ok.set_visible(true);
+                        tx_ok.emit(Msg::RefreshActive);
+                    }
                 }
-            }
-            tx_ok.emit(Msg::PropsSaved);
+            });
         });
         if let Some(cancel) = size_cancel {
             win.connect_close_request(move |_| {
@@ -265,17 +308,15 @@ fn folder_size_row(grid: &gtk::Grid, row: &mut i32, path: &std::path::Path) -> A
     cancel
 }
 
-fn details_page(path: &std::path::Path, name: &str, mime: &str) -> gtk::Grid {
+fn details_page(mime: &str, size: Option<(u32, u32)>) -> gtk::Grid {
     let grid = gtk::Grid::new();
     grid.set_column_spacing(18);
     grid.set_row_spacing(6);
     grid.set_margin_top(12);
     let mut rows = vec![("Media type".to_string(), mime.to_string())];
-    if rust_commander::imageview::is_image(name) {
-        if let Some((width, height)) = props::dimensions(path) {
-            rows.push(("Width".into(), width.to_string()));
-            rows.push(("Height".into(), height.to_string()));
-        }
+    if let Some((width, height)) = size {
+        rows.push(("Width".into(), width.to_string()));
+        rows.push(("Height".into(), height.to_string()));
     }
     for (row, (name, value)) in rows.iter().enumerate() {
         let name_label = gtk::Label::new(Some(name));
