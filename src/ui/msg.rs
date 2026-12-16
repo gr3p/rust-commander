@@ -80,6 +80,8 @@ pub enum Msg {
     // A path typed in a path field, resolved for Enter or completed for Tab, on a thread for the same reason.
     PathResolved(u64, Result<std::path::PathBuf, String>),
     PathCompleted(u64, Result<String, String>),
+    // Whether the trash can take what F8 is about to delete. Asked on a thread, since it stats each item.
+    DeleteTarget(u64, bool),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
     // Disk usage. The number is the count the answer belongs to; an older one is dropped.
     UsageTick(u64, rust_commander::usage::Snapshot),

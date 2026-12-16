@@ -193,6 +193,18 @@ struct PathWait {
     text: String,
 }
 
+// F8 asks on a thread whether the trash can take the items. The question then belongs to the folder it was asked in.
+struct DeleteWait {
+    generation: u64,
+    paths: Vec<PathBuf>,
+    what: String,
+    pane: PaneId,
+    from: PathBuf,
+    // The dialog open when F8 was pressed. The question replaces that one, but not one opened since.
+    dialog: Option<gtk::Window>,
+    asked: Instant,
+}
+
 struct SettingsUi {
     window: gtk::Window,
     columns: gtk::Label,
@@ -261,6 +273,7 @@ pub struct App {
     edit_wait: Option<EditWait>,
     disk_wait: Option<DiskWait>,
     path_wait: Option<PathWait>,
+    delete_wait: Option<DeleteWait>,
     read_gen: u64,
     // The archive being read before unpack: its cancel flag and when it began. A late answer for an older
     // generation is dropped.
@@ -445,6 +458,7 @@ impl SimpleComponent for App {
             edit_wait: None,
             disk_wait: None,
             path_wait: None,
+            delete_wait: None,
             read_gen: 0,
             list_wait: None,
             list_gen: 0,
@@ -851,6 +865,7 @@ impl App {
             Msg::DiskInfoRead(generation, read) => self.disk_info_read(generation, read),
             Msg::PathResolved(generation, read) => self.path_resolved(generation, read, sender),
             Msg::PathCompleted(generation, read) => self.path_completed(generation, read),
+            Msg::DeleteTarget(generation, trash) => self.delete_target(generation, trash),
             Msg::EditRead(generation, read) => self.edit_read(generation, read),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
@@ -1292,19 +1307,7 @@ impl App {
                         .unwrap_or_default(),
                     many => format!("{} items", many.len()),
                 };
-                let trash = !shift && paths.iter().all(|path| ops::on_home_disk(path));
-                let title = if trash {
-                    format!("Move {what} to trash?")
-                } else {
-                    format!("Delete {what} permanently?")
-                };
-                self.ask = Some(if trash {
-                    Ask::Trash(paths)
-                } else {
-                    Ask::Permanent(paths)
-                });
-                let (action, start) = if trash { ("Move to _Trash", jobs::Start::Action) } else { ("_Delete", jobs::Start::Permanent) };
-                self.ask_confirm(&title, action, start, tx);
+                self.ask_delete(paths, what, shift, sender);
             }
             _ => {}
         }
@@ -1434,7 +1437,7 @@ impl App {
 
     fn paint_wait(&mut self) {
         row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some()
-            || self.path_wait.is_some());
+            || self.path_wait.is_some() || self.delete_wait.is_some());
     }
 
     fn spawn_load(
@@ -2794,6 +2797,63 @@ impl App {
         let wait = self.path_wait.take_if(|wait| wait.generation == generation)?;
         self.paint_wait();
         (self.state.tab(PaneId::from_index(wait.pane)).path == wait.from).then_some(wait)
+    }
+
+    // Work that may touch a silent network disk runs on a thread and answers with a message. The GUI smoke drives
+    // the handlers without the message loop, so there it runs here; the netfs smoke covers the thread.
+    fn background(&mut self, sender: &ComponentSender<Self>, work: impl FnOnce() -> Msg + Send + 'static) {
+        if self.smoke {
+            let msg = work();
+            self.on_msg(msg, sender);
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || tx.emit(work()));
+    }
+
+    // Whether the trash can take the items stats each one. The question comes when the disk has answered.
+    fn ask_delete(&mut self, paths: Vec<PathBuf>, what: String, permanent: bool, sender: &ComponentSender<Self>) {
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        let pane = self.state.active;
+        let probe = (!permanent).then(|| paths.clone());
+        self.delete_wait = Some(DeleteWait {
+            generation,
+            paths,
+            what,
+            pane,
+            from: self.state.tab(pane).path.clone(),
+            dialog: self.dialog.clone(),
+            asked: Instant::now(),
+        });
+        self.paint_wait();
+        let Some(probe) = probe else {
+            self.delete_target(generation, false);
+            return;
+        };
+        self.background(sender, move || Msg::DeleteTarget(generation, probe.iter().all(|path| ops::on_home_disk(path))));
+    }
+
+    fn delete_target(&mut self, generation: u64, trash: bool) {
+        let Some(wait) = self.delete_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        if self.state.active != wait.pane || self.state.tab(wait.pane).path != wait.from {
+            return;
+        }
+        if self.dialog.as_ref().is_some_and(|win| win.is_visible() && Some(win) != wait.dialog.as_ref()) {
+            return;
+        }
+        let what = wait.what;
+        let title = if trash { format!("Move {what} to trash?") } else { format!("Delete {what} permanently?") };
+        self.ask = Some(if trash { Ask::Trash(wait.paths) } else { Ask::Permanent(wait.paths) });
+        // Enter pressed while a slow disk answered must not confirm a question that was not on screen yet.
+        let late = wait.asked.elapsed() > Duration::from_millis(300);
+        let (action, start) = match (trash, late) {
+            (_, true) => (if trash { "Move to _Trash" } else { "_Delete" }, jobs::Start::Cancel),
+            (true, false) => ("Move to _Trash", jobs::Start::Action),
+            (false, false) => ("_Delete", jobs::Start::Permanent),
+        };
+        self.ask_confirm(&title, action, start, self.tx.clone());
     }
 
     fn path_resolved(&mut self, generation: u64, read: Result<PathBuf, String>, sender: &ComponentSender<Self>) {

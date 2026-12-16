@@ -75,7 +75,7 @@ impl App {
     }
 }
 
-// Disk info, Edit, the path field and the drive tip on a mount that goes silent, through the real message loop. The silence lasts while the file
+// Disk info, Edit, the path field, the drive tip and F8 on a mount that goes silent, through the real message loop. The silence lasts while the file
 // named by RUST_COMMANDER_SMOKE_NETFS_HANG exists (scripts/slowfs.py --hang-file); each call must return at once,
 // and its answer must still arrive once the mount speaks again.
 static SMOKE_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -204,11 +204,35 @@ impl App {
                 quick("The drive tip", start);
                 SMOKE_PHASE.store(7, Ordering::Relaxed);
             }
-            _ => {
+            7 => {
                 if SMOKE_TIP.with(|tip| tip.text(mount, || {})).is_empty() {
                     return;
                 }
-                println!("SMOKE_NET_OK disk info, Edit, the path field and the drive tip answered while the mount was silent");
+                // F8 asks whether the trash can take the folder, which stats it on the silent mount.
+                if !self.point_at(id, "s") {
+                    fail("no folder s in d9");
+                }
+                hang(&marker);
+                let start = Instant::now();
+                self.on_fkey(8, false, sender);
+                quick("F8", start);
+                SMOKE_PHASE.store(8, Ordering::Relaxed);
+            }
+            8 => {
+                let Some(win) = self.dialog.clone().filter(|win| win.title().as_deref() == Some("Delete s permanently?")) else {
+                    return;
+                };
+                // The answer came seconds late, so Enter must not delete.
+                let enter = win.default_widget().and_downcast::<gtk::Button>().and_then(|button| button.label());
+                if enter.as_deref() != Some("_Cancel") {
+                    fail(&format!("a late delete question starts on {enter:?}"));
+                }
+                self.ask = None;
+                self.close_dialog();
+                SMOKE_PHASE.store(9, Ordering::Relaxed);
+            }
+            _ => {
+                println!("SMOKE_NET_OK disk info, Edit, the path field, the drive tip and F8 answered while the mount was silent");
                 std::process::exit(0);
             }
         }

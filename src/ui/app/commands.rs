@@ -409,11 +409,7 @@ impl App {
             return;
         };
         let name = src.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let trash = rust_commander::ops::on_home_disk(&src);
-        self.ask = Some(if trash { Ask::Trash(vec![src]) } else { Ask::Permanent(vec![src]) });
-        let title = if trash { format!("Move {name} to trash?") } else { format!("Delete {name} permanently?") };
-        let (action, start) = if trash { ("Move to _Trash", super::jobs::Start::Action) } else { ("_Delete", super::jobs::Start::Permanent) };
-        self.ask_confirm(&title, action, start, sender.input_sender().clone());
+        self.ask_delete(vec![src], name, false, sender);
     }
 
     fn copy_cursor_path(&mut self) {
