@@ -1365,7 +1365,7 @@ dependencies = [
 
 [[package]]
 name = "rust-commander"
-version = "0.2.192"
+version = "0.2.193"
 dependencies = [
  "crc32fast",
  "flate2",

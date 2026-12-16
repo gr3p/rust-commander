@@ -878,6 +878,7 @@ impl App {
             Msg::PathCompleted(generation, read) => self.path_completed(generation, read),
             Msg::DeleteTarget(generation, trash) => self.delete_target(generation, trash),
             Msg::TargetChecked(generation, taken) => self.target_checked(generation, taken, sender),
+            Msg::Made(pane, folder, result) => self.made(pane, folder, result, sender),
             Msg::EditRead(generation, read) => self.edit_read(generation, read),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
@@ -1356,40 +1357,41 @@ impl App {
                     self.spawn_transfer(vec![(src, dest)], Kind::Copy, sender);
                 }
             }
-            Some(Ask::Rename(path)) => match ops::rename_in_place(&path, text.trim()) {
-                Ok(_) => self.refresh_active(sender),
-                Err(err) => self.status = format!("Couldn’t rename {} to “{}”: {err}", path.display(), text.trim()),
-            },
+            Some(Ask::Rename(path)) => {
+                let name = text.trim().to_string();
+                self.made_in_background(sender, move || {
+                    ops::rename_in_place(&path, &name)
+                        .map(|_| ())
+                        .map_err(|err| (None, format!("Couldn’t rename {} to “{name}”: {err}", path.display())))
+                });
+            }
             Some(Ask::Mkdir) => {
                 let parent = self.state.tab(self.state.active).path.clone();
-                let name = text.trim();
-                match ops::make_dir(&parent, name) {
+                let name = text.trim().to_string();
+                self.made_in_background(sender, move || match ops::make_dir(&parent, &name) {
                     Ok(path) => {
                         rust_commander::log::info(&format!("mkdir {}", path.display()));
-                        self.refresh_active(sender);
+                        Ok(())
                     }
                     Err(err) => {
                         rust_commander::log::error(&format!("mkdir {name}: {err}"));
-                        self.show_error(
-                            "New folder",
-                            &format!("Could not create {name} in {}: {err}", parent.display()),
-                        );
+                        Err((Some("New folder"), format!("Could not create {name} in {}: {err}", parent.display())))
                     }
-                }
+                });
             }
             Some(Ask::CreateFile) => {
                 let parent = self.state.tab(self.state.active).path.clone();
-                let name = text.trim();
-                match ops::make_file(&parent, name) {
+                let name = text.trim().to_string();
+                self.made_in_background(sender, move || match ops::make_file(&parent, &name) {
                     Ok(path) => {
                         rust_commander::log::info(&format!("create {}", path.display()));
-                        self.refresh_active(sender);
+                        Ok(())
                     }
                     Err(err) => {
                         rust_commander::log::error(&format!("create {name}: {err}"));
-                        self.show_error("New file", &format!("Couldn’t create “{name}” in {}: {err}", parent.display()));
+                        Err((Some("New file"), format!("Couldn’t create “{name}” in {}: {err}", parent.display())))
                     }
-                }
+                });
             }
             Some(Ask::Trash(paths)) => self.spawn_delete(paths, false, sender),
             Some(Ask::Permanent(paths)) => self.spawn_delete(paths, true, sender),
@@ -2820,6 +2822,33 @@ impl App {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || tx.emit(work()));
+    }
+
+    // F7, a new file and Shift+F6 change the folder on screen, which may be on a disk that does not answer.
+    fn made_in_background(
+        &mut self,
+        sender: &ComponentSender<Self>,
+        work: impl FnOnce() -> Result<(), (Option<&'static str>, String)> + Send + 'static,
+    ) {
+        let pane = self.state.active.index();
+        let folder = self.state.tab(self.state.active).path.clone();
+        self.background(sender, move || Msg::Made(pane, folder, work()));
+    }
+
+    fn made(&mut self, pane: usize, folder: PathBuf, result: Result<(), (Option<&'static str>, String)>, sender: &ComponentSender<Self>) {
+        match result {
+            Ok(()) => {
+                let id = PaneId::from_index(pane);
+                if self.state.active == id && self.state.tab(id).path == folder {
+                    self.refresh_active(sender);
+                } else {
+                    self.refresh_both(sender);
+                }
+            }
+            // A dialog opened while the disk was slow stays; the reason goes to the status line instead.
+            Err((Some(title), text)) if !self.dialog.as_ref().is_some_and(|win| win.is_visible()) => self.show_error(title, &text),
+            Err((_, text)) => self.status = text,
+        }
     }
 
     // Whether the trash can take the items stats each one. The question comes when the disk has answered.

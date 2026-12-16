@@ -82,6 +82,9 @@ pub enum Msg {
     PathCompleted(u64, Result<String, String>),
     // Whether a new archive or checksum file would take a name already in use. Asked on a thread.
     TargetChecked(u64, bool),
+    // F7, a new file or Shift+F6 in this pane and folder, done on a thread. An error has a dialog title, or None
+    // for the status line.
+    Made(usize, std::path::PathBuf, Result<(), (Option<&'static str>, String)>),
     // Whether the trash can take what F8 is about to delete. Asked on a thread, since it stats each item.
     DeleteTarget(u64, bool),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
