@@ -797,7 +797,7 @@ impl App {
 
     pub(in crate::ui::app) fn archive_dest(&self, sources: &[PathBuf], here: bool) -> String {
         let stem = if sources.len() == 1 {
-            stem_of(&sources[0]).unwrap_or("archive")
+            self.stem_of(&sources[0]).unwrap_or("archive")
         } else {
             self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("archive")
         };
@@ -811,13 +811,44 @@ impl App {
             self.status = "Use a .zip, .7z or .rar name".into();
             return;
         }
-        if dest.exists() {
-            self.queued = Some(Queued::Pack(dest, opts));
-            self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite archive?", "_Overwrite", Start::Cancel, sender.input_sender().clone());
+        self.check_target(Queued::Pack(dest, opts), sender);
+    }
+
+    // Whether the name is taken is asked on a thread, so a silent network disk cannot hold the window.
+    pub(in crate::ui::app) fn check_target(&mut self, queued: Queued, sender: &ComponentSender<Self>) {
+        let (Queued::Pack(dest, _) | Queued::Sfv(dest) | Queued::Sum(dest, _)) = &queued;
+        let dest = dest.clone();
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        let pane = self.state.active;
+        let from = self.state.tab(pane).path.clone();
+        self.target_wait = Some(super::TargetWait { generation, queued, pane, from, dialog: self.dialog.clone() });
+        self.paint_wait();
+        self.background(sender, move || Msg::TargetChecked(generation, dest.exists()));
+    }
+
+    // The job takes its sources and folder from the active pane, so the answer counts only while that is unchanged.
+    pub(in crate::ui::app) fn target_checked(&mut self, generation: u64, taken: bool, sender: &ComponentSender<Self>) {
+        let Some(wait) = self.target_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        if self.state.active != wait.pane || self.state.tab(wait.pane).path != wait.from {
             return;
         }
-        self.spawn_pack(dest, opts, sender);
+        if self.dialog.as_ref().is_some_and(|win| win.is_visible() && Some(win) != wait.dialog.as_ref()) {
+            return;
+        }
+        let title = match &wait.queued {
+            Queued::Pack(..) => "Overwrite archive?",
+            Queued::Sfv(_) => "Overwrite SFV?",
+            Queued::Sum(..) => "Overwrite checksum?",
+        };
+        self.queued = Some(wait.queued);
+        if !taken {
+            self.confirm_overwrite(sender);
+            return;
+        }
+        self.ask = Some(Ask::Overwrite);
+        self.ask_confirm(title, "_Overwrite", Start::Cancel, sender.input_sender().clone());
     }
 
     pub(in crate::ui::app) fn spawn_pack(&mut self, dest: PathBuf, opts: rust_commander::pack::Options, sender: &ComponentSender<Self>) {
@@ -865,18 +896,12 @@ impl App {
             return;
         }
         let dest = self.sfv_dest(&sources);
-        if dest.exists() {
-            self.queued = Some(Queued::Sfv(dest));
-            self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite SFV?", "_Overwrite", Start::Cancel, sender.input_sender().clone());
-            return;
-        }
-        self.spawn_sfv_create(dest, sender);
+        self.check_target(Queued::Sfv(dest), sender);
     }
 
     pub(in crate::ui::app) fn sfv_dest(&self, sources: &[PathBuf]) -> PathBuf {
         let stem = if sources.len() == 1 {
-            stem_of(&sources[0]).unwrap_or("checksum")
+            self.stem_of(&sources[0]).unwrap_or("checksum")
         } else {
             self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("checksum")
         };
@@ -1442,10 +1467,17 @@ pub(in crate::ui::app) fn is_check_file(path: &Path) -> bool {
     rust_commander::sfv::is_sfv(path) || rust_commander::sum::kind_of(path).is_some()
 }
 
-// A folder keeps its whole name: release-1.2 is not cut to release-1.
-pub(in crate::ui::app) fn stem_of(path: &Path) -> Option<&str> {
-    let name = if path.is_dir() { path.file_name() } else { path.file_stem() };
-    name.and_then(|name| name.to_str())
+// A folder keeps its whole name: release-1.2 is not cut to release-1. Whether it is a folder comes from the
+// listing, not a stat, since the folder may be on a disk that does not answer.
+impl App {
+    pub(in crate::ui::app) fn stem_of<'a>(&self, path: &'a Path) -> Option<&'a str> {
+        let listed_dir = [PaneId::Left, PaneId::Right].into_iter().any(|id| {
+            let tab = self.state.tab(id);
+            tab.entries.iter().any(|entry| entry.is_dir() && rust_commander::listing::entry_path(&tab.path, entry) == path)
+        });
+        let name = if listed_dir { path.file_name() } else { path.file_stem() };
+        name.and_then(|name| name.to_str())
+    }
 }
 
 fn split_check(note: &str) -> (String, Option<(u64, String)>) {

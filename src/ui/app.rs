@@ -205,6 +205,15 @@ struct DeleteWait {
     asked: Instant,
 }
 
+// Pack, SFV and checksum ask on a thread whether their file name is taken, then run or ask to overwrite.
+struct TargetWait {
+    generation: u64,
+    queued: Queued,
+    pane: PaneId,
+    from: PathBuf,
+    dialog: Option<gtk::Window>,
+}
+
 struct SettingsUi {
     window: gtk::Window,
     columns: gtk::Label,
@@ -274,6 +283,7 @@ pub struct App {
     disk_wait: Option<DiskWait>,
     path_wait: Option<PathWait>,
     delete_wait: Option<DeleteWait>,
+    target_wait: Option<TargetWait>,
     read_gen: u64,
     // The archive being read before unpack: its cancel flag and when it began. A late answer for an older
     // generation is dropped.
@@ -459,6 +469,7 @@ impl SimpleComponent for App {
             disk_wait: None,
             path_wait: None,
             delete_wait: None,
+            target_wait: None,
             read_gen: 0,
             list_wait: None,
             list_gen: 0,
@@ -866,6 +877,7 @@ impl App {
             Msg::PathResolved(generation, read) => self.path_resolved(generation, read, sender),
             Msg::PathCompleted(generation, read) => self.path_completed(generation, read),
             Msg::DeleteTarget(generation, trash) => self.delete_target(generation, trash),
+            Msg::TargetChecked(generation, taken) => self.target_checked(generation, taken, sender),
             Msg::EditRead(generation, read) => self.edit_read(generation, read),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
@@ -936,7 +948,6 @@ impl App {
             } => self.make_link(symbolic, target, link, sender),
             Msg::SumKind(kind) => self.begin_checksum(kind, sender),
             Msg::LinkMade(result) => self.link_made(result, sender),
-            Msg::SumTarget(dest, kind, exists) => self.sum_target(dest, kind, exists, sender),
             Msg::EncodePick { decode, codec } => self.begin_encode(decode, codec, sender),
         }
     }
@@ -1437,7 +1448,7 @@ impl App {
 
     fn paint_wait(&mut self) {
         row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some()
-            || self.path_wait.is_some() || self.delete_wait.is_some());
+            || self.path_wait.is_some() || self.delete_wait.is_some() || self.target_wait.is_some());
     }
 
     fn spawn_load(

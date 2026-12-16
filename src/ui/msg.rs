@@ -80,6 +80,8 @@ pub enum Msg {
     // A path typed in a path field, resolved for Enter or completed for Tab, on a thread for the same reason.
     PathResolved(u64, Result<std::path::PathBuf, String>),
     PathCompleted(u64, Result<String, String>),
+    // Whether a new archive or checksum file would take a name already in use. Asked on a thread.
+    TargetChecked(u64, bool),
     // Whether the trash can take what F8 is about to delete. Asked on a thread, since it stats each item.
     DeleteTarget(u64, bool),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
@@ -195,8 +197,6 @@ pub enum Msg {
     },
     SumKind(u8),
     LinkMade(Result<(), String>),
-    // The checksum file's name, its kind, and whether a file already has that name.
-    SumTarget(std::path::PathBuf, rust_commander::sum::Kind, bool),
     EncodePick {
         decode: bool,
         codec: u8,

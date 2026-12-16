@@ -187,27 +187,12 @@ impl App {
         };
         let sources = self.state.selected_paths(self.state.active);
         let dest = self.sum_dest(&sources, kind);
-        // Whether the name is taken is asked on a thread, so a silent network mount cannot hold the window.
-        let tx = sender.input_sender().clone();
-        std::thread::spawn(move || {
-            let exists = dest.exists();
-            tx.emit(Msg::SumTarget(dest, kind, exists));
-        });
-    }
-
-    pub(in crate::ui::app) fn sum_target(&mut self, dest: PathBuf, kind: Kind, exists: bool, sender: &ComponentSender<Self>) {
-        if exists {
-            self.queued = Some(super::Queued::Sum(dest, kind));
-            self.ask = Some(Ask::Overwrite);
-            self.ask_confirm("Overwrite checksum?", "_Overwrite", super::jobs::Start::Cancel, sender.input_sender().clone());
-            return;
-        }
-        self.spawn_sum(dest, kind, sender);
+        self.check_target(super::Queued::Sum(dest, kind), sender);
     }
 
     pub(in crate::ui::app) fn sum_dest(&self, sources: &[PathBuf], kind: Kind) -> PathBuf {
         let stem = if sources.len() == 1 {
-            super::jobs::stem_of(&sources[0]).unwrap_or("checksum")
+            self.stem_of(&sources[0]).unwrap_or("checksum")
         } else {
             self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("checksum")
         };

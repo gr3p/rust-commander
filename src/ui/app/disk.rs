@@ -75,7 +75,7 @@ impl App {
     }
 }
 
-// Disk info, Edit, the path field, the drive tip and F8 on a mount that goes silent, through the real message loop. The silence lasts while the file
+// Disk info, Edit, the path field, the drive tip, F8 and a file name check on a mount that goes silent, through the real message loop. The silence lasts while the file
 // named by RUST_COMMANDER_SMOKE_NETFS_HANG exists (scripts/slowfs.py --hang-file); each call must return at once,
 // and its answer must still arrive once the mount speaks again.
 static SMOKE_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -90,6 +90,10 @@ impl App {
         use std::time::{Duration, Instant};
         let fail = |why: &str| -> ! {
             eprintln!("SMOKE_NET_FAIL {why}");
+            // A thread still waiting on the silent mount would keep the process from exiting until the mount speaks.
+            if let Some(marker) = std::env::var_os("RUST_COMMANDER_SMOKE_NETFS_HANG") {
+                let _ = std::fs::remove_file(marker);
+            }
             std::process::exit(1)
         };
         let Some(marker) = std::env::var_os("RUST_COMMANDER_SMOKE_NETFS_HANG").map(PathBuf::from) else { fail("no hang file named") };
@@ -229,10 +233,33 @@ impl App {
                 }
                 self.ask = None;
                 self.close_dialog();
+                // A new checksum file named like a folder already there. d8 was not looked at lately, so the kernel
+                // has nothing cached and the name check must wait for the silent mount.
+                hang(&marker);
+                let start = Instant::now();
+                self.check_target(super::Queued::Sum(mount.join("d8"), rust_commander::sum::Kind::Md5), sender);
+                quick("The checksum name check", start);
                 SMOKE_PHASE.store(9, Ordering::Relaxed);
             }
+            9 => {
+                let Some(win) = self.dialog.clone().filter(|win| win.title().as_deref() == Some("Overwrite checksum?")) else {
+                    return;
+                };
+                let enter = win.default_widget().and_downcast::<gtk::Button>().and_then(|button| button.label());
+                if enter.as_deref() != Some("_Cancel") {
+                    fail(&format!("the overwrite question starts on {enter:?}"));
+                }
+                self.ask = None;
+                self.queued = None;
+                self.close_dialog();
+                SMOKE_PHASE.store(10, Ordering::Relaxed);
+            }
             _ => {
-                println!("SMOKE_NET_OK disk info, Edit, the path field, the drive tip and F8 answered while the mount was silent");
+                // Threads still asking the mount hold the exit until it speaks again.
+                if marker.exists() {
+                    return;
+                }
+                println!("SMOKE_NET_OK disk info, Edit, the path field, the drive tip, F8 and the checksum name check answered while the mount was silent");
                 std::process::exit(0);
             }
         }
