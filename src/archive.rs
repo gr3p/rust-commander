@@ -438,11 +438,14 @@ fn read_seven(path: &Path, name: &str, bin: Option<&Path>, cancel: &AtomicBool) 
             let _ = err.read_to_end(&mut buf);
         });
     }
-    let read = read_capped(&mut input, cancel);
-    let stop = cancel.load(Ordering::Relaxed) || read.as_ref().is_ok_and(|piece| piece.truncated);
-    if stop {
-        let _ = child.kill();
-        let _ = child.wait();
+    let read = read_until_cancel(&child, cancel, || read_capped(&mut input, cancel));
+    if cancel.load(Ordering::Relaxed) {
+        stop_7z(&mut child);
+        return Err(Fail::Cancelled);
+    }
+    // Past the cap or after a read error 7z may still be writing, and nothing reads it any more.
+    if read.as_ref().is_err() || read.as_ref().is_ok_and(|piece| piece.truncated) {
+        stop_7z(&mut child);
         return read;
     }
     let status = child.wait()?;
@@ -1698,8 +1701,7 @@ fn test_7z(
     }
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_7z(&mut child);
             return Err(Fail::Cancelled);
         }
         if bytes > 0 {
@@ -1718,7 +1720,7 @@ fn test_7z(
         }
         std::thread::sleep(Duration::from_millis(40));
     };
-    let err = err_rx.recv().unwrap_or_default();
+    let err = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
     if status.success() {
         return Ok(Report { cancelled: false, files: 1 });
     }
@@ -1850,7 +1852,7 @@ fn write_7z_member(
         let _ = err_tx.send(Vec::new());
     }
     let mut temp = crate::ops::temporary_file(place, 0o644)?;
-    let read = (|| {
+    let read = read_until_cancel(&child, cancel, || {
         let file = temp.as_file_mut();
         let mut buf = vec![0u8; 64 * 1024];
         let mut got = 0u64;
@@ -1870,19 +1872,22 @@ fn write_7z_member(
             *written += n as u64;
             progress(&Progress { done: *written, total, current: place.to_path_buf(), note: note.into() });
         }
+        // Cancel kills 7z, which ends the output early. That is not a whole member.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Fail::Cancelled);
+        }
         file.sync_all()?;
         Ok(got)
-    })();
+    });
     let got = match read {
         Ok(got) => got,
         Err(err) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_7z(&mut child);
             return Err(err);
         }
     };
     let status = child.wait()?;
-    let err = err_rx.recv().unwrap_or_default();
+    let err = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
     if !status.success() {
         return Err(seven_fail(status, &[], &err));
     }
@@ -1917,8 +1922,7 @@ fn run_7z(bin: &Path, paths: &[&std::ffi::OsStr], switches: &[&str], password: O
     });
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_7z(&mut child);
             return Err(Fail::Cancelled);
         }
         if let Some(status) = child.try_wait()? {
@@ -1926,9 +1930,40 @@ fn run_7z(bin: &Path, paths: &[&std::ffi::OsStr], switches: &[&str], password: O
         }
         std::thread::sleep(Duration::from_millis(40));
     };
-    let out = out_rx.recv().unwrap_or_default();
-    let err = err_rx.recv().unwrap_or_default();
+    let Ok(out) = out_rx.recv_timeout(PIPE_GRACE) else {
+        return Err(Fail::Message("7z finished, but another program kept its output open. Try again.".into()));
+    };
+    let err = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
     Ok((status, out, err))
+}
+
+/// After 7z exits, a program it started may still hold its pipes. Its own output has arrived well within this.
+pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+// 7z runs in its own session, so its pid names its whole process group. Call before 7z is reaped, while the pid is still ours.
+fn stop_7z(child: &mut std::process::Child) {
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+// A read from 7z blocks while 7z is silent, as on a stalled network mount. Cancel then kills 7z, so the read returns.
+fn read_until_cancel<T>(child: &std::process::Child, cancel: &AtomicBool, read: impl FnOnce() -> T) -> T {
+    let group = -(child.id() as i32);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    unsafe { libc::kill(group, libc::SIGKILL) };
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        let out = read();
+        done.store(true, Ordering::Relaxed);
+        out
+    })
 }
 
 fn spawn_7z(bin: &Path, args: &[&std::ffi::OsStr], password: Option<&str>) -> Result<std::process::Child, Fail> {
@@ -2268,6 +2303,60 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    // Stands in for 7z. It runs like 7z, in its own session, and ignores its arguments.
+    fn fake_7z(dir: &Path, body: &str) -> PathBuf {
+        let bin = dir.join("7z");
+        fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[test]
+    fn cancel_stops_a_7z_that_went_silent() {
+        let dir = tmp("seven-silent");
+        // Some bytes, then nothing, like 7z reading an archive on a mount that stopped answering.
+        let bin = fake_7z(&dir, "printf abc\nexec sleep 30");
+        let archive = dir.join("a.7z");
+        fs::write(&archive, b"").unwrap();
+        let place = dir.join("member");
+        for unpack in [false, true] {
+            let cancel = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    cancel.store(true, Ordering::Relaxed);
+                });
+                let start = std::time::Instant::now();
+                let result = if unpack {
+                    let output = crate::ops::Target::new(&place).unwrap();
+                    write_7z_member(&bin, &archive, "member", &place, &output, 10, &mut 0, 10, "", None, &cancel, &mut |_| {}).map(|()| ())
+                } else {
+                    read_seven(&archive, "member", Some(&bin), &cancel).map(|_| ())
+                };
+                assert!(matches!(result, Err(Fail::Cancelled)), "unpack {unpack}: {result:?}");
+                assert!(start.elapsed() < Duration::from_secs(5), "unpack {unpack} took {:?}", start.elapsed());
+            });
+        }
+        assert!(!place.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "a partial member was left behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_finished_7z_does_not_wait_for_a_child_holding_its_pipes() {
+        let dir = tmp("seven-straggler");
+        let bin = fake_7z(&dir, "sleep 20 &\nexit 0");
+        let archive = dir.join("a.7z");
+        fs::write(&archive, b"").unwrap();
+        let cancel = AtomicBool::new(false);
+        let start = std::time::Instant::now();
+        assert!(test_7z(&archive, &bin, None, &cancel, &mut |_| {}).is_ok());
+        // The listing never ended, so it is not taken as an empty archive.
+        assert!(list_seven(&archive, None, Some(&bin), &cancel).is_err());
+        assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -447,8 +447,10 @@ fn drive(
     drop(tx);
     let mut err = Vec::new();
     let mut killed = false;
+    let mut exited: Option<std::time::Instant> = None;
     loop {
-        if cancel.load(Ordering::Relaxed) && !killed {
+        // Only before the tool is reaped: after that its pid may belong to someone else.
+        if cancel.load(Ordering::Relaxed) && !killed && exited.is_none() {
             kill_group(child);
             killed = true;
         }
@@ -459,8 +461,12 @@ fn drive(
                 err.extend(bytes);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if child.try_wait()?.is_some() && rx.try_recv().is_err() {
-                    // Keep looping until the readers disconnect.
+                if exited.is_none() && child.try_wait()?.is_some() {
+                    exited = Some(std::time::Instant::now());
+                }
+                // A program the tool started may keep the pipes open after the tool is done.
+                if exited.is_some_and(|at| at.elapsed() > crate::archive::PIPE_GRACE) {
+                    break;
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -591,6 +597,23 @@ mod tests {
         let run = fs::metadata(out.join("run.sh")).unwrap();
         assert_ne!(run.permissions().mode() & 0o100, 0);
         assert_eq!(run.modified().unwrap(), when);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_finished_tool_does_not_wait_for_a_child_holding_its_pipes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("straggler");
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        let bin = dir.join("7z");
+        fs::write(&bin, b"#!/bin/sh\nsleep 20 &\nexit 0\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let opts = Options { volume: None, level: 5, password: None };
+        let start = std::time::Instant::now();
+        let packed = pack(Format::SevenZ, Some(&bin), &[dir.join("a.txt")], &dir, &dir.join("out.7z"), &opts, &AtomicBool::new(false), &mut |_| {});
+        // The stand-in writes no archive, so there is nothing to keep.
+        assert!(packed.is_err());
+        assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
         let _ = fs::remove_dir_all(&dir);
     }
 
