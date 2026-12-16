@@ -483,6 +483,46 @@ fn drive_bar(
 pub type DriveSnapshot = (Vec<rust_commander::places::Mount>, Vec<super::drives::Idle>);
 
 /// Rebuilds the drive buttons when the set of drives changed. Returns the mount points that went away.
+/// The free space line in a drive button's tip. The tip must answer at once, so it shows what was read last and asks
+/// again on a thread. One read at a time: a silent server leaves one waiting thread, not one per hover.
+#[derive(Clone, Default)]
+pub struct SpaceTip(Rc<SpaceState>);
+
+#[derive(Default)]
+struct SpaceState {
+    text: std::cell::RefCell<String>,
+    read_at: Cell<Option<std::time::Instant>>,
+    asking: Cell<bool>,
+}
+
+impl SpaceTip {
+    const FRESH: Duration = Duration::from_secs(2);
+
+    /// What is known now, or "" before the first answer. `ready` runs when a newer answer arrives.
+    pub fn text(&self, path: &Path, ready: impl FnOnce() + 'static) -> String {
+        let state = &self.0;
+        let fresh = state.read_at.get().is_some_and(|at| at.elapsed() < Self::FRESH);
+        if !fresh && !state.asking.replace(true) {
+            let (tx, rx) = relm4::channel::<String>();
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                tx.emit(rust_commander::places::disk_info(&path).map(|info| rust_commander::places::summary(&info)).unwrap_or_default());
+            });
+            let state = Rc::clone(&self.0);
+            gtk::glib::spawn_future_local(async move {
+                let text = rx.recv().await;
+                state.asking.set(false);
+                if let Some(text) = text {
+                    *state.text.borrow_mut() = text;
+                    state.read_at.set(Some(std::time::Instant::now()));
+                    ready();
+                }
+            });
+        }
+        state.text.borrow().clone()
+    }
+}
+
 pub fn rebuild_drives(
     shell: &mut Shell,
     sender: &relm4::Sender<super::msg::Msg>,
@@ -568,14 +608,19 @@ fn drive_buttons(
         let tx_menu = sender.clone();
         let menu_path = mount.path.clone();
         if up {
-            // Free space changes while the program runs, so it is read each time the tip opens.
+            // Free space changes while the program runs, so it is read again when the tip opens. It is read on a
+            // thread: statvfs on a server that stopped answering would hold the window for as long as it is silent.
             button.set_has_tooltip(true);
             let mount_path = mount.path.clone();
-            button.connect_query_tooltip(move |_, _, _, _, tooltip| {
-                let space = rust_commander::places::disk_info(&mount_path)
-                    .map(|info| rust_commander::places::summary(&info))
-                    .unwrap_or_default();
-                tooltip.set_text(Some(&format!("{tip}\n{space}")));
+            let space = SpaceTip::default();
+            button.connect_query_tooltip(move |button, _, _, _, tooltip| {
+                let shown = button.downgrade();
+                let text = space.text(&mount_path, move || {
+                    if let Some(button) = shown.upgrade() {
+                        button.trigger_tooltip_query();
+                    }
+                });
+                tooltip.set_text(Some(&if text.is_empty() { tip.clone() } else { format!("{tip}\n{text}") }));
                 true
             });
             menu_click.connect_pressed(move |gesture, _, _, _| {

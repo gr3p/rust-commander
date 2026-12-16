@@ -75,10 +75,14 @@ impl App {
     }
 }
 
-// Disk info and Edit on a mount that goes silent, through the real message loop. The silence lasts while the file
+// Disk info, Edit, the path field and the drive tip on a mount that goes silent, through the real message loop. The silence lasts while the file
 // named by RUST_COMMANDER_SMOKE_NETFS_HANG exists (scripts/slowfs.py --hang-file); each call must return at once,
 // and its answer must still arrive once the mount speaks again.
 static SMOKE_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+thread_local! {
+    static SMOKE_TIP: crate::ui::shell::SpaceTip = crate::ui::shell::SpaceTip::default();
+}
 
 impl App {
     pub(in crate::ui::app) fn smoke_net_ui(&mut self, step: u32, mount: &std::path::Path, sender: &ComponentSender<Self>) {
@@ -189,11 +193,22 @@ impl App {
                 quick("Opening a typed path", start);
                 SMOKE_PHASE.store(6, Ordering::Relaxed);
             }
-            _ => {
+            6 => {
                 if !self.state.tab(id).path.ends_with("d9") {
                     return;
                 }
-                println!("SMOKE_NET_OK disk info, Edit and the path field answered while the mount was silent");
+                // A drive button's tip asks for free space each time it opens.
+                hang(&marker);
+                let start = Instant::now();
+                SMOKE_TIP.with(|tip| tip.text(mount, || {}));
+                quick("The drive tip", start);
+                SMOKE_PHASE.store(7, Ordering::Relaxed);
+            }
+            _ => {
+                if SMOKE_TIP.with(|tip| tip.text(mount, || {})).is_empty() {
+                    return;
+                }
+                println!("SMOKE_NET_OK disk info, Edit, the path field and the drive tip answered while the mount was silent");
                 std::process::exit(0);
             }
         }
