@@ -26,14 +26,20 @@ impl App {
         self.paint_wait();
         self.background(sender, move || {
             let image = path.file_name().is_some_and(|name| rust_commander::imageview::is_image(&name.to_string_lossy()));
+            // User and group names can wait on a directory service such as LDAP.
             let read = props::read(&path)
-                .map(|facts| (facts, image.then(|| props::dimensions(&path)).flatten()))
+                .map(|facts| (facts, image.then(|| props::dimensions(&path)).flatten(), users(), groups()))
                 .map_err(|err| format!("Couldn’t read properties for {}: {err}", path.display()));
             Msg::PropsRead(generation, read)
         });
     }
 
-    pub(in crate::ui::app) fn props_read(&mut self, generation: u64, read: Result<(Facts, Option<(u32, u32)>), String>, sender: &ComponentSender<Self>) {
+    pub(in crate::ui::app) fn props_read(
+        &mut self,
+        generation: u64,
+        read: Result<(Facts, Option<(u32, u32)>, Vec<(u32, String)>, Vec<(u32, String)>), String>,
+        sender: &ComponentSender<Self>,
+    ) {
         let Some(wait) = self.props_wait.take_if(|wait| wait.generation == generation) else { return };
         self.paint_wait();
         if self.cursor_path().as_ref() != Some(&wait.path) {
@@ -43,12 +49,20 @@ impl App {
             return;
         }
         match read {
-            Ok((facts, size)) => self.open_properties(wait.path, facts, size, sender),
+            Ok((facts, size, users, groups)) => self.open_properties(wait.path, facts, size, users, groups, sender),
             Err(err) => self.status = err,
         }
     }
 
-    fn open_properties(&mut self, path: std::path::PathBuf, facts: Facts, size: Option<(u32, u32)>, sender: &ComponentSender<Self>) {
+    fn open_properties(
+        &mut self,
+        path: std::path::PathBuf,
+        facts: Facts,
+        size: Option<(u32, u32)>,
+        users: Vec<(u32, String)>,
+        groups: Vec<(u32, String)>,
+        sender: &ComponentSender<Self>,
+    ) {
         self.close_dialog();
         let tx = sender.input_sender().clone();
         let win = gtk::Window::new();
@@ -72,7 +86,7 @@ impl App {
         notebook.set_vexpand(true);
         let (facts_grid, modified, size_cancel) = facts_page(&path, &facts, mime.as_str());
         notebook.append_page(&scrolled(&facts_grid), Some(&gtk::Label::new(Some("Properties"))));
-        let (attr_page, octal, owner, group, uids, gids) = attr_page(&facts);
+        let (attr_page, octal, owner, group, uids, gids) = attr_page(&facts, users, groups);
         notebook.append_page(&scrolled(&attr_page), Some(&gtk::Label::new(Some("Attributes"))));
         notebook.append_page(&scrolled(&details_page(mime.as_str(), size)), Some(&gtk::Label::new(Some("Details"))));
         notebook.connect_switch_page(|notebook, page, _| {
@@ -332,7 +346,7 @@ fn details_page(mime: &str, size: Option<(u32, u32)>) -> gtk::Grid {
     grid
 }
 
-fn attr_page(facts: &Facts) -> (gtk::Box, gtk::Entry, gtk::DropDown, gtk::DropDown, Vec<u32>, Vec<u32>) {
+fn attr_page(facts: &Facts, mut user_rows: Vec<(u32, String)>, mut group_rows: Vec<(u32, String)>) -> (gtk::Box, gtk::Entry, gtk::DropDown, gtk::DropDown, Vec<u32>, Vec<u32>) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.set_margin_top(12);
     let grid = gtk::Grid::new();
@@ -416,8 +430,6 @@ fn attr_page(facts: &Facts) -> (gtk::Box, gtk::Entry, gtk::DropDown, gtk::DropDo
         exec_octal.set_active(mode & 0o100 != 0);
         guard_octal.set(false);
     });
-    let mut user_rows = users();
-    let mut group_rows = groups();
     ensure(&mut user_rows, facts.uid);
     ensure(&mut group_rows, facts.gid);
     let (owner, uids) = account_drop(&user_rows, facts.uid);
@@ -485,7 +497,10 @@ fn users() -> Vec<(u32, String)> {
         || unsafe { libc::setpwent() },
         || unsafe { libc::getpwent() },
         || unsafe { libc::endpwent() },
-        |pwd| unsafe { ((*pwd).pw_uid, std::ffi::CStr::from_ptr((*pwd).pw_name)) },
+        |pwd| unsafe {
+            let name = (*pwd).pw_name;
+            (!name.is_null()).then(|| ((*pwd).pw_uid, std::ffi::CStr::from_ptr(name)))
+        },
     )
 }
 
@@ -494,7 +509,10 @@ fn groups() -> Vec<(u32, String)> {
         || unsafe { libc::setgrent() },
         || unsafe { libc::getgrent() },
         || unsafe { libc::endgrent() },
-        |grp| unsafe { ((*grp).gr_gid, std::ffi::CStr::from_ptr((*grp).gr_name)) },
+        |grp| unsafe {
+            let name = (*grp).gr_name;
+            (!name.is_null()).then(|| ((*grp).gr_gid, std::ffi::CStr::from_ptr(name)))
+        },
     )
 }
 
@@ -502,8 +520,11 @@ fn read_accounts<T>(
     start: impl Fn(),
     next: impl Fn() -> *mut T,
     end: impl Fn(),
-    read: impl Fn(*mut T) -> (u32, &'static std::ffi::CStr),
+    read: impl Fn(*mut T) -> Option<(u32, &'static std::ffi::CStr)>,
 ) -> Vec<(u32, String)> {
+    // getpwent and getgrent share one cursor and buffer per process. Two dialogs opened quickly read on two threads.
+    static ENUMERATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ENUMERATING.lock().unwrap_or_else(|err| err.into_inner());
     let mut rows = Vec::new();
     start();
     loop {
@@ -511,7 +532,7 @@ fn read_accounts<T>(
         if item.is_null() {
             break;
         }
-        let (id, name) = read(item);
+        let Some((id, name)) = read(item) else { continue };
         let name = name.to_string_lossy().into_owned();
         if !name.is_empty() {
             rows.push((id, name));
@@ -520,6 +541,38 @@ fn read_accounts<T>(
     end();
     rows.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::read_accounts;
+
+    #[test]
+    fn a_missing_account_name_is_skipped_and_the_list_is_closed() {
+        let ended = Cell::new(false);
+        let rows = read_accounts(
+            || {},
+            {
+                let n = Cell::new(0u8);
+                move || {
+                    let n = n.replace(n.get() + 1);
+                    if n < 4 { (n + 1) as *mut u8 } else { std::ptr::null_mut() }
+                }
+            },
+            || ended.set(true),
+            |item| match item as usize {
+                1 => Some((10, c"Zoe")),
+                2 => None,
+                3 => Some((1, c"")),
+                4 => Some((2, c"ann")),
+                _ => None,
+            },
+        );
+        assert!(ended.get());
+        assert_eq!(rows, vec![(2, "ann".into()), (10, "Zoe".into())]);
+    }
 }
 
 // Shown as text. A selectable label joins the tab order and looks like a field.

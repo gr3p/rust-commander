@@ -127,13 +127,6 @@ pub fn list_until(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> R
 }
 
 /// Read-only member table for quick view, in the style of `unzip -l`.
-pub fn contents(path: &Path) -> String {
-    match list(path, None) {
-        Ok(listed) => format_listed(path, &listed),
-        Err(err) => format!("{}\n\n{err}\n", volume_label(path)),
-    }
-}
-
 pub fn format_listed(path: &Path, listed: &Listed) -> String {
     let mut out = format!("{}\n\n{:>14}  Name\n{:->14}  ----\n", volume_label(path), "Size", "");
     let (mut files, mut dirs, mut total) = (0u64, 0u64, 0u64);
@@ -2871,6 +2864,7 @@ mod tests {
     fn contents_lists_members_read_only() {
         let dir = tmp("contents");
         let archive = zip_with(&dir, &[("a.txt", "alpha"), ("sub/b.txt", "be")], None);
+        let contents = |path: &Path| format_listed(path, &list(path, None).unwrap());
         let text = contents(&archive);
         assert!(text.starts_with("sample.zip\n"));
         assert!(text.contains("             5  a.txt\n") && text.contains("sub/b.txt"));

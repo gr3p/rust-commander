@@ -168,6 +168,16 @@ struct BrowseWait {
     prefix: String,
     aim: Option<String>,
     readme: bool,
+    // Set when a newer browse replaces this one, so the listing still running for it stops.
+    cancel: Arc<AtomicBool>,
+}
+
+// Ctrl+S writes on a thread. The answer marks the editor saved only while it is still that file.
+struct SaveWait {
+    generation: u64,
+    path: PathBuf,
+    changes: u64,
+    quick: bool,
 }
 
 struct EditWait {
@@ -189,7 +199,7 @@ struct PathWait {
     generation: u64,
     pane: usize,
     from: PathBuf,
-    // The field text when Tab was pressed. Typing on while the folder is read wins over the answer.
+    // The field text when Enter or Tab was pressed. Typing on while the folder is read wins over the answer.
     text: String,
 }
 
@@ -292,6 +302,7 @@ pub struct App {
     delete_wait: Option<DeleteWait>,
     target_wait: Option<TargetWait>,
     props_wait: Option<PropsWait>,
+    save_wait: Option<SaveWait>,
     read_gen: u64,
     // The archive being read before unpack: its cancel flag and when it began. A late answer for an older
     // generation is dropped.
@@ -300,6 +311,8 @@ pub struct App {
     browse_gen: u64,
     browse_wait: Option<BrowseWait>,
     member_gen: u64,
+    // Set when a newer member read or a closed viewer should stop the 7z still extracting the previous one.
+    member_cancel: Arc<AtomicBool>,
     lister_gen: u64,
     lister_draw: u64,
     image: Option<ImageUi>,
@@ -322,6 +335,8 @@ pub struct App {
     edit_changes: Rc<Cell<u64>>,
     quick_edit: Option<QuickEdit>,
     preview_live: Arc<AtomicU64>,
+    // Set when the cursor moves or quick view closes, so a 7z still listing the previous file is killed.
+    preview_cancel: Arc<AtomicBool>,
     copy_gen: u64,
     row_target: Option<PathBuf>,
     loads: Vec<(u64, Arc<AtomicBool>)>,
@@ -479,12 +494,14 @@ impl SimpleComponent for App {
             delete_wait: None,
             target_wait: None,
             props_wait: None,
+            save_wait: None,
             read_gen: 0,
             list_wait: None,
             list_gen: 0,
             browse_gen: 0,
             browse_wait: None,
             member_gen: 0,
+            member_cancel: Arc::new(AtomicBool::new(false)),
             meter: None,
             pending: None,
             queued: None,
@@ -512,6 +529,7 @@ impl SimpleComponent for App {
             edit_changes,
             quick_edit: None,
             preview_live: Arc::new(AtomicU64::new(0)),
+            preview_cancel: Arc::new(AtomicBool::new(false)),
             copy_gen: 0,
             row_target: None,
             loads: Vec::new(),
@@ -763,9 +781,9 @@ impl App {
             Msg::ToggleQuickEdit => self.toggle_quick_edit(sender),
             Msg::SaveQuick => {
                 if self.lister_editing() {
-                    self.save_lister();
+                    self.save_lister(sender);
                 } else {
-                    self.save_quick();
+                    self.save_quick(sender);
                 }
             }
             Msg::DiscardQuick => {
@@ -890,6 +908,7 @@ impl App {
             Msg::Made(pane, folder, result) => self.made(pane, folder, result, sender),
             Msg::PropsRead(generation, read) => self.props_read(generation, read, sender),
             Msg::EditRead(generation, read) => self.edit_read(generation, read),
+            Msg::TextSaved(generation, result) => self.text_saved(generation, result),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
             Msg::UsageDisk(serial, used) => self.on_usage_disk(serial, used),
@@ -902,7 +921,7 @@ impl App {
             Msg::Status(text) => self.status = text,
             Msg::DesktopPaste { mime, bytes, dest } => self.paste_desktop_files(&mime, &bytes, &dest, sender),
             Msg::FilmChecked { path, film } => self.film_checked(path, film, sender),
-            Msg::WatchReady(pane, path) => self.watch_ready(pane, &path),
+            Msg::WatchReady(pane, path, monitor) => self.watch_ready(pane, &path, monitor),
             Msg::MountVolume(pane, id) => {
                 self.status = format!("Mounting {id}");
                 let tx = sender.input_sender().clone();
@@ -1009,11 +1028,11 @@ impl App {
         }
         if ctrl && !shift && !alt && matches!(key, Key::s | Key::S) {
             if self.lister_editing() {
-                self.save_lister();
+                self.save_lister(sender);
                 return;
             }
             if self.shell.editing.get() {
-                self.save_quick();
+                self.save_quick(sender);
                 return;
             }
         }
@@ -1460,7 +1479,8 @@ impl App {
 
     fn paint_wait(&mut self) {
         row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some()
-            || self.path_wait.is_some() || self.delete_wait.is_some() || self.target_wait.is_some() || self.props_wait.is_some());
+            || self.path_wait.is_some() || self.delete_wait.is_some() || self.target_wait.is_some() || self.props_wait.is_some()
+            || self.save_wait.is_some());
     }
 
     fn spawn_load(
@@ -1607,14 +1627,17 @@ impl App {
         let token = self.state.tab(id).token;
         self.browse_gen = self.browse_gen.wrapping_add(1);
         let generation = self.browse_gen;
-        self.browse_wait = Some(BrowseWait { generation, pane: id, token, file: file.clone(), prefix, aim, readme });
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = self.browse_wait.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        self.browse_wait = Some(BrowseWait { generation, pane: id, token, file: file.clone(), prefix, aim, readme, cancel: Arc::clone(&cancel) });
         self.status = "Reading archive".into();
         self.archive_wait = true;
         self.paint_wait();
         let seven = self.seven_zip();
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            let cancel = std::sync::atomic::AtomicBool::new(false);
             let result = if rust_commander::archive::is_seven_zip(&file) {
                 rust_commander::archive::list_seven(&file, None, seven.as_deref(), &cancel)
             } else {
@@ -2346,6 +2369,14 @@ impl App {
         if self.shell.panes[0].path.text().as_str() != "sub" || self.path_wait.is_some() {
             errors.push("path completion overwrote newer typing".into());
         }
+        self.shell.panes[0].path.set_text("sub");
+        let going = self.wait_path(0, &left, "sub");
+        self.shell.panes[0].path.set_text("sub/b");
+        let before_edit = self.state.tab(PaneId::Left).token;
+        self.path_resolved(going, Ok(left.join("sub")), sender);
+        if self.state.tab(PaneId::Left).token != before_edit {
+            errors.push("an edited path was opened".into());
+        }
         self.shell.panes[0].path.set_text(&left.display().to_string());
         if self.shell.panes[0].path.text().as_str() != left.display().to_string() {
             errors.push("left path".into());
@@ -2907,7 +2938,10 @@ impl App {
     }
 
     fn path_resolved(&mut self, generation: u64, read: Result<PathBuf, String>, sender: &ComponentSender<Self>) {
-        let Some(PathWait { pane, from, .. }) = self.path_answer(generation) else { return };
+        let Some(wait) = self.path_answer(generation) else { return };
+        if self.shell.panes[wait.pane].path.text().as_str() != wait.text {
+            return;
+        }
         let path = match read {
             Ok(path) => path,
             Err(err) => {
@@ -2915,13 +2949,13 @@ impl App {
                 return;
             }
         };
-        if path == from {
+        if path == wait.from {
             self.focus_list();
             return;
         }
-        let id = PaneId::from_index(pane);
+        let id = PaneId::from_index(wait.pane);
         self.state.active = id;
-        self.shell.active.set(pane);
+        self.shell.active.set(wait.pane);
         let token = self.state.navigate(id, path.clone(), true);
         let tab = self.state.pane(id).active;
         self.spawn_load(sender, id, tab, path, token);

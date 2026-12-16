@@ -680,7 +680,8 @@ pub fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn rename_noreplace(src: &Path, dest: &Path) -> io::Result<()> {
+/// Moves `src` to `dest` only when `dest` does not exist. An existing file, link or folder is left as it was.
+pub fn rename_noreplace(src: &Path, dest: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let c_src = std::ffi::CString::new(src.as_os_str().as_bytes())?;
     let c_dest = std::ffi::CString::new(dest.as_os_str().as_bytes())?;
@@ -902,6 +903,24 @@ mod safety_tests {
         noreplace_fallback(&folder, &dir.path().join("folder2")).unwrap();
         assert!(!folder.exists());
         assert_eq!(fs::read(dir.path().join("folder2/sub/inner")).unwrap(), b"inner");
+    }
+
+    #[test]
+    fn rename_noreplace_leaves_whatever_already_has_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dest, b"old").unwrap();
+        assert_eq!(rename_noreplace(&src, &dest).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&src).unwrap(), b"new");
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("kept", &link).unwrap();
+        rename_noreplace(&link, &dir.path().join("moved")).unwrap();
+        assert_eq!(fs::read_link(dir.path().join("moved")).unwrap(), Path::new("kept"));
+        assert!(rename_noreplace(&src, &dir.path().join("moved")).is_err());
+        assert_eq!(fs::read_link(dir.path().join("moved")).unwrap(), Path::new("kept"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use relm4::gtk::gio::{self, prelude::*};
@@ -133,13 +134,13 @@ pub fn release(path: &Path, eject: bool, done: impl FnOnce(Result<(), String>) +
     );
 }
 
-// `notify` runs on the main loop whenever drives, volumes or mounts may have changed.
-pub fn watch(notify: impl Fn() + 'static) {
-    let notify = Rc::new(notify);
+// `notify` runs when drives, volumes or mounts may have changed. The /proc/mounts check calls it from a worker thread.
+pub fn watch(notify: impl Fn() + Send + Sync + 'static) {
+    let notify = Arc::new(notify);
     let monitor = gio::VolumeMonitor::get();
     macro_rules! on {
         ($connect:ident) => {{
-            let notify = Rc::clone(&notify);
+            let notify = Arc::clone(&notify);
             monitor.$connect(move |_, _| notify());
         }};
     }
@@ -153,13 +154,73 @@ pub fn watch(notify: impl Fn() + 'static) {
     on!(connect_mount_removed);
     on!(connect_mount_changed);
     // Without a gvfs volume monitor nothing signals a mount, so /proc/mounts is also watched.
-    let last = std::cell::RefCell::new(std::fs::read_to_string("/proc/mounts").unwrap_or_default());
+    // A stuck network disk makes that read block in the kernel, so it stays off the window thread.
+    // One read at a time: a silent server leaves one waiting thread, not one every two seconds.
+    let last = Arc::new(Mutex::new(None::<String>));
+    let busy = Arc::new(AtomicBool::new(false));
+    let notify_mounts = Arc::clone(&notify);
     glib::timeout_add_local(Duration::from_secs(2), move || {
-        let now = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-        if *last.borrow() != now {
-            *last.borrow_mut() = now;
-            notify();
+        if !mount_read_free(&busy) {
+            return glib::ControlFlow::Continue;
         }
+        let (last, busy, notify) = (Arc::clone(&last), Arc::clone(&busy), Arc::clone(&notify_mounts));
+        std::thread::spawn(move || {
+            let now = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+            let changed = {
+                let mut last = last.lock().unwrap_or_else(|err| err.into_inner());
+                mounts_changed(&mut last, now)
+            };
+            busy.store(false, Ordering::Release);
+            if changed {
+                notify();
+            }
+        });
         glib::ControlFlow::Continue
     });
+}
+
+// True when this caller should read. A read already running keeps the only thread.
+fn mount_read_free(busy: &AtomicBool) -> bool {
+    !busy.swap(true, Ordering::AcqRel)
+}
+
+// The first table is the baseline. A later different table is a change.
+fn mounts_changed(last: &mut Option<String>, now: String) -> bool {
+    match last.as_deref() {
+        None => {
+            *last = Some(now);
+            false
+        }
+        Some(prev) if prev != now => {
+            *last = Some(now);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::{mount_read_free, mounts_changed};
+
+    #[test]
+    fn the_first_mount_table_is_a_baseline_and_only_a_later_difference_counts() {
+        let mut last = None;
+        assert!(!mounts_changed(&mut last, "/dev/sda /\n".into()));
+        assert!(!mounts_changed(&mut last, "/dev/sda /\n".into()));
+        assert!(mounts_changed(&mut last, "/dev/sda /\n//srv/share /mnt nfs\n".into()));
+        assert!(!mounts_changed(&mut last, "/dev/sda /\n//srv/share /mnt nfs\n".into()));
+        assert_eq!(last.as_deref(), Some("/dev/sda /\n//srv/share /mnt nfs\n"));
+    }
+
+    #[test]
+    fn a_mount_read_already_running_is_not_started_again() {
+        let busy = AtomicBool::new(false);
+        assert!(mount_read_free(&busy));
+        assert!(!mount_read_free(&busy));
+        busy.store(false, std::sync::atomic::Ordering::Release);
+        assert!(mount_read_free(&busy));
+    }
 }

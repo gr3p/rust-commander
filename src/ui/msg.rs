@@ -85,11 +85,13 @@ pub enum Msg {
     // F7, a new file or Shift+F6 in this pane and folder, done on a thread. An error has a dialog title, or None
     // for the status line.
     Made(usize, std::path::PathBuf, Result<(), (Option<&'static str>, String)>),
-    // Properties of the item under the cursor and an image's size, read on a thread.
-    PropsRead(u64, Result<(rust_commander::props::Facts, Option<(u32, u32)>), String>),
+    // Properties of the item under the cursor, an image's size, and the user and group lists, read on a thread.
+    PropsRead(u64, Result<(rust_commander::props::Facts, Option<(u32, u32)>, Vec<(u32, String)>, Vec<(u32, String)>), String>),
     // Whether the trash can take what F8 is about to delete. Asked on a thread, since it stats each item.
     DeleteTarget(u64, bool),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
+    // Ctrl+S finished writing. An older save must not mark a newer edit as saved.
+    TextSaved(u64, Result<(), String>),
     // Disk usage. The number is the count the answer belongs to; an older one is dropped.
     UsageTick(u64, rust_commander::usage::Snapshot),
     UsageDone(u64, Result<rust_commander::usage::Report, String>),
@@ -243,5 +245,7 @@ pub enum Msg {
         film: bool,
     },
     // The folder answered a stat, so its monitor can be made without blocking.
-    WatchReady(usize, std::path::PathBuf),
+    // The third value is a GFileMonitor with its ref, or 0 when the directory could not be watched.
+    // The object is not Send, so the pointer crosses from the thread that created it.
+    WatchReady(usize, std::path::PathBuf, usize),
 }

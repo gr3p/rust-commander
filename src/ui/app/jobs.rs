@@ -1752,10 +1752,13 @@ pub(in crate::ui::app) fn gio_trash(path: &Path) -> std::io::Result<()> {
         let moved = (|| {
             write!(note, "[Trash Info]\nPath={}\nDeletionDate={when}\n", uri.trim_start_matches("file://"))?;
             // Another disk stays where it is. Copying it home would fill this computer.
-            std::fs::rename(path, &dest)
+            rust_commander::ops::rename_noreplace(path, &dest)
         })();
-        if moved.is_err() {
+        if let Err(err) = &moved {
             let _ = std::fs::remove_file(&info_path);
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                continue;
+            }
         }
         return moved;
     }

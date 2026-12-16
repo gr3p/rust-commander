@@ -230,7 +230,7 @@ impl App {
             Act::ListerAscii => self.set_charset(Charset::Ascii, sender),
             Act::ListerJson => self.set_charset(Charset::Json, sender),
             Act::QuickEdit => self.toggle_quick_edit(sender),
-            Act::Save => self.save_quick(),
+            Act::Save => self.save_quick(sender),
             Act::Discard => self.discard_quick(sender),
             Act::LeaveEdit => {
                 self.leave_quick_edit(sender);

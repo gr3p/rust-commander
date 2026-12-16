@@ -51,56 +51,66 @@ impl App {
                 seen: None,
                 _monitor: None,
             });
-            // Starting a monitor on a path that does not answer would block the UI, so a stat goes first.
+            // stat and the monitor itself can block on a path that stopped answering, so both run off the window thread.
             let tx = self.tx.clone();
             std::thread::spawn(move || {
-                if std::fs::metadata(&path).is_ok() {
-                    tx.emit(Msg::WatchReady(pane, path));
+                if std::fs::metadata(&path).is_err() {
+                    return;
                 }
+                let monitor = gtk::gio::File::for_path(&path)
+                    .monitor_directory(gtk::gio::FileMonitorFlags::NONE, gtk::gio::Cancellable::NONE)
+                    .ok();
+                let ptr = monitor
+                    .map(|monitor| {
+                        use relm4::gtk::gio::ffi::GFileMonitor;
+                        use relm4::gtk::glib::translate::IntoGlibPtr;
+                        let ptr: *mut GFileMonitor = monitor.into_glib_ptr();
+                        ptr as usize
+                    })
+                    .unwrap_or(0);
+                tx.emit(Msg::WatchReady(pane, path, ptr));
             });
         }
     }
 
-    pub(in crate::ui::app) fn watch_ready(&mut self, pane: usize, path: &std::path::Path) {
+    pub(in crate::ui::app) fn watch_ready(&mut self, pane: usize, path: &std::path::Path, monitor: usize) {
+        // The creating thread handed over the ref. Drop it when this pane has already moved on.
+        let monitor = (monitor != 0).then(|| unsafe {
+            use relm4::gtk::gio::ffi::GFileMonitor;
+            use relm4::gtk::glib::translate::FromGlibPtrFull;
+            gtk::gio::FileMonitor::from_glib_full(monitor as *mut GFileMonitor)
+        });
         let Some(watch) = self.watches[pane].as_mut() else {
             return;
         };
         if watch.path != path || watch._monitor.is_some() {
             return;
         }
-        let file = gtk::gio::File::for_path(path);
-        let monitor = file
-            .monitor_directory(
-                gtk::gio::FileMonitorFlags::NONE,
-                gtk::gio::Cancellable::NONE,
-            )
-            .ok();
-        if let Some(monitor) = &monitor {
-            let generation = Rc::new(Cell::new(0u64));
-            let first = Rc::new(Cell::new(None::<Instant>));
-            let tx = self.tx.clone();
-            let watched = path.to_path_buf();
-            monitor.connect_changed(move |_, _, _, _| {
-                let next = generation.get().wrapping_add(1);
-                generation.set(next);
-                if first.get().is_none() {
-                    first.set(Some(Instant::now()));
+        let Some(monitor) = monitor else { return };
+        let generation = Rc::new(Cell::new(0u64));
+        let first = Rc::new(Cell::new(None::<Instant>));
+        let tx = self.tx.clone();
+        let watched = path.to_path_buf();
+        monitor.connect_changed(move |_, _, _, _| {
+            let next = generation.get().wrapping_add(1);
+            generation.set(next);
+            if first.get().is_none() {
+                first.set(Some(Instant::now()));
+            }
+            let (generation, first) = (Rc::clone(&generation), Rc::clone(&first));
+            let tx = tx.clone();
+            let watched = watched.clone();
+            gtk::glib::timeout_add_local_once(Duration::from_millis(350), move || {
+                // A file that keeps changing (a download) would otherwise hold the reload back for good.
+                let due = generation.get() == next
+                    || first.get().is_some_and(|at| at.elapsed() >= MAX_WAIT);
+                if due {
+                    first.set(None);
+                    tx.emit(Msg::DirChanged(pane, watched));
                 }
-                let (generation, first) = (Rc::clone(&generation), Rc::clone(&first));
-                let tx = tx.clone();
-                let watched = watched.clone();
-                gtk::glib::timeout_add_local_once(Duration::from_millis(350), move || {
-                    // A file that keeps changing (a download) would otherwise hold the reload back for good.
-                    let due = generation.get() == next
-                        || first.get().is_some_and(|at| at.elapsed() >= MAX_WAIT);
-                    if due {
-                        first.set(None);
-                        tx.emit(Msg::DirChanged(pane, watched));
-                    }
-                });
             });
-        }
-        watch._monitor = monitor;
+        });
+        watch._monitor = Some(monitor);
     }
 
     pub(in crate::ui::app) fn remember_dir(&mut self, pane: usize, tab: usize, stamp: SystemTime) {

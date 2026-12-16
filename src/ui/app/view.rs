@@ -469,30 +469,19 @@ impl App {
         self.status = "VIEW: edit".into();
     }
 
-    pub(in crate::ui::app) fn save_lister(&mut self) {
+    pub(in crate::ui::app) fn save_lister(&mut self, sender: &ComponentSender<Self>) {
         let Some(lister) = self.lister.as_ref() else { return };
         if !lister.editing.get() {
             return;
         }
         let path = lister.reader.path().to_path_buf();
         let form = lister.form;
+        let changes = lister.changes.get();
         let text = {
             let buffer = lister.view.buffer();
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
         };
-        match lister::write_text(&path, &text, form) {
-            Ok(()) => {
-                let lister = self.lister.as_mut().unwrap();
-                lister.saved = lister.changes.get();
-                lister.armed = None;
-                lister.window.set_title(Some(&path.display().to_string()));
-                self.status = "VIEW: SAVED".into();
-            }
-            Err(err) => {
-                self.status = format!("Couldn’t save {}: {err}", path.display());
-                gtk::AlertDialog::builder().message("Changes not saved").detail(&self.status).build().show(Some(&lister.window));
-            }
-        }
+        self.save_text(path, text, form, changes, false, sender);
     }
 
     pub(in crate::ui::app) fn discard_lister(&mut self, sender: &ComponentSender<Self>) {
@@ -720,26 +709,75 @@ impl App {
         }
     }
 
-    pub(in crate::ui::app) fn save_quick(&mut self) {
+    pub(in crate::ui::app) fn save_quick(&mut self, sender: &ComponentSender<Self>) {
         if !self.shell.editing.get() {
             return;
         }
         let Some(edit) = self.quick_edit.as_ref() else { return };
+        let path = edit.path.clone();
+        let form = edit.form;
+        let changes = self.edit_changes.get();
         let text = {
             let buffer = self.shell.panes[edit.pane].preview.buffer();
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
         };
-        match lister::write_text(&edit.path, &text, edit.form) {
-            Ok(()) => {
-                let changes = self.edit_changes.get();
-                if let Some(edit) = self.quick_edit.as_mut() {
-                    edit.saved = changes;
-                    edit.armed = None;
+        self.save_text(path, text, form, changes, true, sender);
+    }
+
+    // The write can stall on a silent network disk, so it leaves the window thread. One save at a time.
+    fn save_text(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        form: lister::TextForm,
+        changes: u64,
+        quick: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        if self.save_wait.is_some() {
+            self.status = "Still saving. Press Ctrl+S again when it is done.".into();
+            return;
+        }
+        self.read_gen = self.read_gen.wrapping_add(1);
+        let generation = self.read_gen;
+        self.save_wait = Some(super::SaveWait { generation, path: path.clone(), changes, quick });
+        self.paint_wait();
+        self.background(sender, move || {
+            let result = lister::write_text(&path, &text, form).map_err(|err| err.to_string());
+            Msg::TextSaved(generation, result)
+        });
+    }
+
+    pub(in crate::ui::app) fn text_saved(&mut self, generation: u64, result: Result<(), String>) {
+        let Some(wait) = self.save_wait.take_if(|wait| wait.generation == generation) else { return };
+        self.paint_wait();
+        let Err(err) = result else {
+            if wait.quick {
+                let still = self.shell.editing.get() && self.quick_edit.as_ref().is_some_and(|edit| edit.path == wait.path);
+                if still {
+                    if let Some(edit) = self.quick_edit.as_mut() {
+                        edit.saved = wait.changes;
+                        edit.armed = None;
+                    }
+                    self.shell.window.set_title(Some(&self.edit_name.borrow()));
+                    self.status = "QUICKVIEW: SAVED".into();
                 }
-                self.shell.window.set_title(Some(&self.edit_name.borrow()));
-                self.status = "QUICKVIEW: SAVED".into();
+            } else if self.lister.as_ref().is_some_and(|ui| ui.editing.get() && ui.reader.path() == wait.path) {
+                let lister = self.lister.as_mut().unwrap();
+                lister.saved = wait.changes;
+                lister.armed = None;
+                lister.window.set_title(Some(&wait.path.display().to_string()));
+                self.status = "VIEW: SAVED".into();
             }
-            Err(err) => self.note_quick(&format!("Changes not saved to {}: {err}", edit.path.display())),
+            return;
+        };
+        if wait.quick {
+            self.note_quick(&format!("Changes not saved to {}: {err}", wait.path.display()));
+            return;
+        }
+        self.status = format!("Couldn’t save {}: {err}", wait.path.display());
+        if let Some(lister) = self.lister.as_ref().filter(|ui| ui.editing.get() && ui.reader.path() == wait.path) {
+            gtk::AlertDialog::builder().message("Changes not saved").detail(&self.status).build().show(Some(&lister.window));
         }
     }
 
@@ -832,6 +870,11 @@ impl App {
         if self.lister_dirty_blocked() {
             return false;
         }
+        // A member still being read out of an archive must not open a viewer after this one closed.
+        self.member_cancel.store(true, Ordering::Relaxed);
+        self.member_gen = self.member_gen.wrapping_add(1);
+        self.lister_wait = false;
+        self.paint_wait();
         if let Some(lister) = self.lister.take() {
             lister.editing.set(false);
             lister.window.close();
@@ -846,9 +889,14 @@ impl App {
     }
 
     pub(in crate::ui::app) fn kick_preview(&mut self, sender: &ComponentSender<Self>) {
-        if !self.state.quick_view || self.preview_sent == self.state.preview_gen {
+        if !self.state.quick_view {
+            self.preview_cancel.store(true, Ordering::Relaxed);
             return;
         }
+        if self.preview_sent == self.state.preview_gen {
+            return;
+        }
+        let cancel = self.fresh_preview_cancel();
         let preview_pane = self.state.active.other().index();
         for pane in &self.shell.panes {
             crate::ui::row::set_dot_spin(&pane.preview_wait, false);
@@ -863,7 +911,7 @@ impl App {
             return;
         }
         if self.inside_archive() {
-            self.preview_member(sender, generation, preview_pane);
+            self.preview_member(sender, generation, preview_pane, cancel);
             return;
         }
         let Some(path) = self.file_under_cursor() else {
@@ -905,12 +953,13 @@ impl App {
             live.store(generation, Ordering::Relaxed);
             crate::ui::row::set_dot_spin(&self.shell.panes[preview_pane].preview_wait, true);
             let edge = if self.quick_fit { imageview::MAX_EDGE } else { u32::MAX };
+            let cancel = Arc::clone(&cancel);
             std::thread::spawn(move || {
-                if live.load(Ordering::Relaxed) != generation {
+                if live.load(Ordering::Relaxed) != generation || cancel.load(Ordering::Relaxed) {
                     return;
                 }
                 let body = preview_body(&path, edge);
-                if live.load(Ordering::Relaxed) != generation {
+                if live.load(Ordering::Relaxed) != generation || cancel.load(Ordering::Relaxed) {
                     return;
                 }
                 tx.emit(Msg::Preview { generation, body });
@@ -922,24 +971,38 @@ impl App {
         live.store(generation, Ordering::Relaxed);
         crate::ui::row::set_dot_spin(&self.shell.panes[preview_pane].preview_wait, true);
         let seven = self.seven_zip();
+        let cancel = Arc::clone(&cancel);
         std::thread::spawn(move || {
-            if live.load(Ordering::Relaxed) != generation {
+            if live.load(Ordering::Relaxed) != generation || cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let text = if rust_commander::archive::is_seven_zip(&path) {
-                match rust_commander::archive::list_seven(&path, None, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false)) {
+            let seven_zip = rust_commander::archive::is_seven_zip(&path);
+            let text = if seven_zip || rust_commander::archive::is_archive(&path) {
+                let listed = if seven_zip {
+                    rust_commander::archive::list_seven(&path, None, seven.as_deref(), &cancel)
+                } else {
+                    rust_commander::archive::list_until(&path, None, &cancel)
+                };
+                match listed {
                     Ok(listed) => rust_commander::archive::format_listed(&path, &listed),
+                    Err(rust_commander::archive::Fail::Cancelled) => return,
                     Err(err) => format!("{}\n\n{err}\n", path.file_name().and_then(|name| name.to_str()).unwrap_or("archive")),
                 }
-            } else if rust_commander::archive::is_archive(&path) {
-                rust_commander::archive::contents(&path)
             } else {
                 read_lister(&path, charset).map(|(_, text)| text).unwrap_or_else(|err| err)
             };
-            if live.load(Ordering::Relaxed) == generation {
+            if live.load(Ordering::Relaxed) == generation && !cancel.load(Ordering::Relaxed) {
                 tx.emit(Msg::Preview { generation, body: PreviewBody::Text(text) });
             }
         });
+    }
+
+    // The previous preview's flag is set, so a 7z it started is killed. The new flag belongs to this preview.
+    fn fresh_preview_cancel(&mut self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.preview_cancel = Arc::clone(&cancel);
+        cancel
     }
 
     pub(in crate::ui::app) fn paint_preview(&mut self) {
@@ -984,13 +1047,19 @@ impl App {
         let seven = self.seven_zip();
         self.member_gen = self.member_gen.wrapping_add(1);
         let generation = self.member_gen;
+        self.member_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.member_cancel = Arc::clone(&cancel);
         self.lister_wait = true;
         self.paint_wait();
         let tx = sender.input_sender().clone();
         std::thread::spawn(move || {
-            let read = rust_commander::archive::read_member(&file, &name, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false))
+            let read = rust_commander::archive::read_member(&file, &name, seven.as_deref(), &cancel)
                 .map(|piece| (piece.bytes, piece.truncated))
                 .map_err(|err| err.to_string());
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             tx.emit(Msg::MemberView { generation, name: label, image, read });
         });
     }
@@ -1029,7 +1098,7 @@ impl App {
         self.show_lister(generation, Ok((reader, text)), sender);
     }
 
-    fn preview_member(&mut self, sender: &ComponentSender<Self>, generation: u64, preview_pane: usize) {
+    fn preview_member(&mut self, sender: &ComponentSender<Self>, generation: u64, preview_pane: usize, cancel: Arc<std::sync::atomic::AtomicBool>) {
         let id = self.state.active;
         let (file, prefix) = {
             let Some(packed) = self.state.tab(id).packed.as_ref() else { return };
@@ -1057,10 +1126,10 @@ impl App {
         live.store(generation, Ordering::Relaxed);
         crate::ui::row::set_dot_spin(&self.shell.panes[preview_pane].preview_wait, true);
         std::thread::spawn(move || {
-            if live.load(Ordering::Relaxed) != generation {
+            if live.load(Ordering::Relaxed) != generation || cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let body = match rust_commander::archive::read_member(&file, &member, seven.as_deref(), &std::sync::atomic::AtomicBool::new(false)) {
+            let body = match rust_commander::archive::read_member(&file, &member, seven.as_deref(), &cancel) {
                 Ok(piece) if image => match imageview::decode_bytes(&piece.bytes, edge) {
                     Ok(img) => PreviewBody::Image { width: img.width, height: img.height, pixels: img.pixels },
                     Err(err) => PreviewBody::Text(err),
@@ -1074,9 +1143,10 @@ impl App {
                     }
                     PreviewBody::Text(text)
                 }
+                Err(rust_commander::archive::Fail::Cancelled) => return,
                 Err(err) => PreviewBody::Text(err.to_string()),
             };
-            if live.load(Ordering::Relaxed) == generation {
+            if live.load(Ordering::Relaxed) == generation && !cancel.load(Ordering::Relaxed) {
                 tx.emit(Msg::Preview { generation, body });
             }
         });

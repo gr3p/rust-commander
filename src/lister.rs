@@ -133,14 +133,21 @@ pub fn read_for_edit(path: &Path, charset: Charset) -> Result<(String, TextForm)
     if !meta.is_file() {
         return Err("Select a regular text file.".into());
     }
+    let too_big = || "The built-in editor supports files up to 1 MiB. Use an external editor for larger files.".to_string();
     if meta.len() > EDIT_MAX {
-        return Err("The built-in editor supports files up to 1 MiB. Use an external editor for larger files.".into());
+        return Err(too_big());
+    }
+    // The size above can be stale: the file may grow between stat and read. Stop at the cap anyway.
+    let file = File::open(path).map_err(|err| err.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(EDIT_MAX + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > EDIT_MAX {
+        return Err(too_big());
     }
     // No bytes to decode. An empty file is editable in every charset.
-    if meta.len() == 0 {
+    if bytes.is_empty() {
         return Ok((String::new(), TextForm::default()));
     }
-    let bytes = fs::read(path).map_err(|err| err.to_string())?;
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) if choose_charset(name, &bytes, charset) == Charset::Utf8 => text,
@@ -617,6 +624,9 @@ mod tests {
         assert!(read_for_edit(&path, Charset::Ansi).unwrap_err().contains("Switch"));
         fs::write(&path, [0xff]).unwrap();
         assert!(read_for_edit(&path, Charset::Utf8).unwrap_err().contains("valid UTF-8"));
+        let exact = dir.join("exact.txt");
+        fs::write(&exact, vec![b'a'; EDIT_MAX as usize]).unwrap();
+        assert_eq!(read_for_edit(&exact, Charset::Utf8).unwrap().0.len(), EDIT_MAX as usize);
         let big = dir.join("big.txt");
         fs::write(&big, vec![b'a'; EDIT_MAX as usize + 1]).unwrap();
         assert!(read_for_edit(&big, Charset::Utf8).unwrap_err().contains("1 MiB"));
