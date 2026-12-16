@@ -1,6 +1,6 @@
 #!/bin/bash
 # The disk usage count on a mount that is slow and on one that goes silent, through the real window and message loop.
-# The `ui` part checks that disk info and Edit keep the window answering while the mount is silent.
+# The `ui` part checks that disk info, Edit and the path field (Tab and Enter) keep the window answering while the mount is silent.
 # Uses scripts/slowfs.py (a FUSE file system that stands in for an SMB share). Needs a Wayland session, fusepy and
 # libfuse 2. Exit status 2 means a part was missing and nothing was tested.
 #   scripts/usage-netfs.sh

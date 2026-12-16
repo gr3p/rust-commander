@@ -77,6 +77,9 @@ pub enum Msg {
     DiskInfo(Option<std::path::PathBuf>),
     // Answers read on a thread, so a silent network mount cannot hold the window. An older generation is dropped.
     DiskInfoRead(u64, Result<rust_commander::places::DiskInfo, String>),
+    // A path typed in a path field, resolved for Enter or completed for Tab, on a thread for the same reason.
+    PathResolved(u64, Result<std::path::PathBuf, String>),
+    PathCompleted(u64, Result<String, String>),
     EditRead(u64, Result<(String, rust_commander::lister::TextForm), String>),
     // Disk usage. The number is the count the answer belongs to; an older one is dropped.
     UsageTick(u64, rust_commander::usage::Snapshot),

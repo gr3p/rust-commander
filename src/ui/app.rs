@@ -184,6 +184,15 @@ struct DiskWait {
     dialog: Option<gtk::Window>,
 }
 
+// A path typed in a pane's path field, checked on a thread. Its answer is used only while the pane is still in `from`.
+struct PathWait {
+    generation: u64,
+    pane: usize,
+    from: PathBuf,
+    // The field text when Tab was pressed. Typing on while the folder is read wins over the answer.
+    text: String,
+}
+
 struct SettingsUi {
     window: gtk::Window,
     columns: gtk::Label,
@@ -251,6 +260,7 @@ pub struct App {
     // A read that Edit or disk info waits for. Its answer is used only while it is the newest and still fits.
     edit_wait: Option<EditWait>,
     disk_wait: Option<DiskWait>,
+    path_wait: Option<PathWait>,
     read_gen: u64,
     // The archive being read before unpack: its cancel flag and when it began. A late answer for an older
     // generation is dropped.
@@ -434,6 +444,7 @@ impl SimpleComponent for App {
             archive_wait: false,
             edit_wait: None,
             disk_wait: None,
+            path_wait: None,
             read_gen: 0,
             list_wait: None,
             list_gen: 0,
@@ -594,7 +605,7 @@ impl App {
                 self.state.pane_mut(id).filter = text;
                 self.touch(id);
             }
-            Msg::PathGo(pane, text) => self.go_typed_path(pane, &text, sender),
+            Msg::PathGo(pane, text) => self.go_typed_path(pane, &text),
             Msg::CopyShownPath(pane) => self.copy_shown_path(pane),
             Msg::CloseSearch => self.close_search(),
             Msg::SearchEscape => self.escape_search(),
@@ -838,6 +849,8 @@ impl App {
             Msg::Mount(pane, path) => self.goto_mount(pane, path, sender),
             Msg::DiskInfo(path) => self.show_disk_info(path, sender),
             Msg::DiskInfoRead(generation, read) => self.disk_info_read(generation, read),
+            Msg::PathResolved(generation, read) => self.path_resolved(generation, read, sender),
+            Msg::PathCompleted(generation, read) => self.path_completed(generation, read),
             Msg::EditRead(generation, read) => self.edit_read(generation, read),
             Msg::UsageTick(serial, snap) => self.on_usage_tick(serial, snap),
             Msg::UsageDone(serial, result) => self.on_usage_done(serial, result),
@@ -1420,7 +1433,8 @@ impl App {
     }
 
     fn paint_wait(&mut self) {
-        row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some());
+        row::set_dot_spin(&self.shell.wait, self.lister_wait || self.archive_wait || self.edit_wait.is_some() || self.disk_wait.is_some()
+            || self.path_wait.is_some());
     }
 
     fn spawn_load(
@@ -2285,6 +2299,28 @@ impl App {
             }
         }
         self.status = previous_status;
+        // Typed paths are answered by a thread. Only the newest answer counts, and Tab yields to further typing.
+        let older = self.wait_path(0, &left, "sub");
+        let newer = self.wait_path(0, &left, "sub");
+        let before = self.state.tab(PaneId::Left).token;
+        self.path_resolved(older, Ok(left.join("sub")), sender);
+        if self.state.tab(PaneId::Left).token != before {
+            errors.push("an older typed path answer was used".into());
+        }
+        self.path_resolved(newer, Ok(left.join("sub")), sender);
+        let token = self.state.tab(PaneId::Left).token;
+        if token == before || !self.loads.iter().any(|(live, _)| *live == token) {
+            errors.push("the newest typed path answer was not used".into());
+        }
+        self.state.cancel_load(PaneId::Left, token);
+        self.shell.panes[0].path.set_text("su");
+        let completing = self.wait_path(0, &left, "su");
+        self.shell.panes[0].path.set_text("sub");
+        self.path_completed(completing, Ok("sub/".into()));
+        if self.shell.panes[0].path.text().as_str() != "sub" || self.path_wait.is_some() {
+            errors.push("path completion overwrote newer typing".into());
+        }
+        self.shell.panes[0].path.set_text(&left.display().to_string());
         if self.shell.panes[0].path.text().as_str() != left.display().to_string() {
             errors.push("left path".into());
         }
@@ -2738,20 +2774,42 @@ impl App {
         self.goto_mount(self.state.active.index(), path, sender);
     }
 
-    fn go_typed_path(&mut self, pane: usize, text: &str, sender: &ComponentSender<Self>) {
-        let id = PaneId::from_index(pane);
-        let current = self.state.tab(id).path.clone();
-        let path = match typed_dir(&current, text) {
+    // Resolving the path stats it, and a silent network mount would hold the window. The answer comes as PathResolved.
+    fn go_typed_path(&mut self, pane: usize, text: &str) {
+        let current = self.state.tab(PaneId::from_index(pane)).path.clone();
+        let generation = self.wait_path(pane, &current, text);
+        let (tx, text) = (self.tx.clone(), text.to_string());
+        std::thread::spawn(move || tx.emit(Msg::PathResolved(generation, typed_dir(&current, &text))));
+    }
+
+    fn wait_path(&mut self, pane: usize, from: &Path, text: &str) -> u64 {
+        self.read_gen = self.read_gen.wrapping_add(1);
+        self.path_wait = Some(PathWait { generation: self.read_gen, pane, from: from.to_path_buf(), text: text.to_string() });
+        self.paint_wait();
+        self.read_gen
+    }
+
+    // Only the newest answer counts, and only while its pane is still in the folder it was typed from.
+    fn path_answer(&mut self, generation: u64) -> Option<PathWait> {
+        let wait = self.path_wait.take_if(|wait| wait.generation == generation)?;
+        self.paint_wait();
+        (self.state.tab(PaneId::from_index(wait.pane)).path == wait.from).then_some(wait)
+    }
+
+    fn path_resolved(&mut self, generation: u64, read: Result<PathBuf, String>, sender: &ComponentSender<Self>) {
+        let Some(PathWait { pane, from, .. }) = self.path_answer(generation) else { return };
+        let path = match read {
             Ok(path) => path,
             Err(err) => {
                 self.status = err;
                 return;
             }
         };
-        if path == current {
+        if path == from {
             self.focus_list();
             return;
         }
+        let id = PaneId::from_index(pane);
         self.state.active = id;
         self.shell.active.set(pane);
         let token = self.state.navigate(id, path.clone(), true);
@@ -2863,20 +2921,37 @@ impl App {
             return false;
         };
         let text = self.shell.panes[pane].path.text().to_string();
+        self.complete_typed_path(pane, text);
+        true
+    }
+
+    // Completion lists a folder, which can stall on a network mount. The answer comes as PathCompleted.
+    fn complete_typed_path(&mut self, pane: usize, text: String) {
         let current = self.state.tab(PaneId::from_index(pane)).path.clone();
-        match complete_path(&current, &text) {
+        let generation = self.wait_path(pane, &current, &text);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || tx.emit(Msg::PathCompleted(generation, complete_path(&current, &text))));
+    }
+
+    fn path_completed(&mut self, generation: u64, read: Result<String, String>) {
+        let Some(wait) = self.path_answer(generation) else { return };
+        let ui = &self.shell.panes[wait.pane];
+        if ui.path.text().as_str() != wait.text {
+            return;
+        }
+        match read {
             Ok(next) => {
-                let ui = &self.shell.panes[pane];
                 ui.path.set_text(&next);
                 ui.path.set_position(-1);
                 self.status.clear();
             }
             Err(msg) => self.status = msg,
         }
-        true
     }
 
     fn cancel_path_edit(&mut self) {
+        self.path_wait = None;
+        self.paint_wait();
         for pane in 0..2 {
             let ui = &self.shell.panes[pane];
             if self.focus_inside(&ui.path) {

@@ -157,13 +157,43 @@ impl App {
                 quick("Edit in the viewer", start);
                 SMOKE_PHASE.store(4, Ordering::Relaxed);
             }
-            _ => {
+            4 => {
                 let Some(lister) = self.lister.as_ref() else { fail("the viewer closed") };
                 let buffer = lister.view.buffer();
                 if !(self.lister_editing() && buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == "hello\n") {
                     return;
                 }
-                println!("SMOKE_NET_OK disk info and Edit answered while the mount was silent");
+                if !self.close_lister() {
+                    fail("the unchanged viewer would not close");
+                }
+                // Tab in the path field lists the folder, and only d9 starts with "d9". The field keeps its text while focused.
+                let field = self.shell.panes[id.index()].path.clone();
+                field.grab_focus();
+                field.set_text("d9");
+                if !self.focus_inside(&field) {
+                    fail("the path field did not take the focus");
+                }
+                hang(&marker);
+                let start = Instant::now();
+                self.complete_typed_path(id.index(), "d9".into());
+                quick("Path completion", start);
+                SMOKE_PHASE.store(5, Ordering::Relaxed);
+            }
+            5 => {
+                if self.shell.panes[id.index()].path.text().as_str() != "d9/" {
+                    return;
+                }
+                hang(&marker);
+                let start = Instant::now();
+                self.go_typed_path(id.index(), "d9/");
+                quick("Opening a typed path", start);
+                SMOKE_PHASE.store(6, Ordering::Relaxed);
+            }
+            _ => {
+                if !self.state.tab(id).path.ends_with("d9") {
+                    return;
+                }
+                println!("SMOKE_NET_OK disk info, Edit and the path field answered while the mount was silent");
                 std::process::exit(0);
             }
         }
