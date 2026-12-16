@@ -251,6 +251,8 @@ fn one(
             std::os::unix::fs::symlink(&link, dest)?;
         }
         if kind == Kind::Move {
+            // The name may now hold something else, and that must not be removed in place of the link.
+            require_unchanged(src, &meta)?;
             fs::remove_file(src)?;
         }
         return bump(done, total, src, progress);
@@ -786,6 +788,24 @@ mod safety_tests {
         assert_eq!(fs::read(&other).unwrap(), b"move");
         assert_eq!(fs::read(&dest).unwrap(), b"copy");
         write_atomic(&dest, b"after").unwrap();
+    }
+
+    #[test]
+    fn moving_a_link_keeps_a_source_that_changed_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("link");
+        let dest = dir.path().join("target");
+        std::os::unix::fs::symlink("first", &src).unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let off = AtomicBool::new(false);
+        let result = transfer(&[(src.clone(), dest.clone())], Kind::Move, &off, &off, &mut |_| {}, &mut |src, _| {
+            let replacement = src.with_file_name("replacement");
+            std::os::unix::fs::symlink("second", &replacement).unwrap();
+            fs::rename(replacement, src).unwrap();
+            Choice::Overwrite
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_link(&src).unwrap(), Path::new("second"));
     }
 
     #[test]
