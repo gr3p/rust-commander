@@ -34,5 +34,6 @@ pub mod sfv;
 pub mod sum;
 pub mod state;
 pub mod syntax;
+pub mod textfind;
 pub mod theme;
 pub mod usage;
