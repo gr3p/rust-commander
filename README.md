@@ -148,7 +148,12 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | View and edit | |
 | --- | --- |
 | F3 | View text, binary, hex, or pretty JSON in UTF-8, ANSI or ASCII. Images open in their own window |
-| Ctrl+E | Edit in place |
+| Ctrl+E | Edit in place. The bar under the text shows the line and column |
+| Ctrl+F, F3 / Shift+F3 | While editing: find, then the next or previous match. The search goes round the ends; "Match case" is off by default |
+| Ctrl+H | While editing: replace one match or all of them. Ctrl+Z undoes Replace all in one step |
+| Ctrl+G | While editing: go to a line |
+| Alt+Z | While editing: wrap long lines |
+| Ctrl+Z / Ctrl+Shift+Z | While editing: undo / redo |
 | Ctrl+Q | Quick view in the other panel, editable |
 | Ctrl+Up / Ctrl+Down | Scroll the text in the quick view, while the cursor stays in the list. Ctrl+Page Up / Page Down scroll a page, Ctrl+Home jumps to the top |
 | L / R | In the quick view of an image, rotate it a quarter turn left or right. Only the view turns, the file is untouched |

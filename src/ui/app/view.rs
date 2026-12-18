@@ -287,8 +287,10 @@ impl App {
         modes.bar.append(&edit_button);
         modes.bar.append(&save_button);
         modes.bar.append(&discard_button);
+        let tools = crate::ui::textedit::EditTools::new(&view);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&scroll);
+        column.append(&tools.root);
         column.append(&modes.bar);
         window.set_child(Some(&column));
         let editing = Rc::new(Cell::new(false));
@@ -315,12 +317,18 @@ impl App {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let tx = sender.input_sender().clone();
         let view_keys = view.clone();
+        let tools_keys = tools.clone();
+        let window_keys = window.downgrade();
         keys.connect_key_pressed(move |controller, key, _, mods| {
             if crate::ui::shell::claim_f12(key, mods) {
                 return gtk::glib::Propagation::Stop;
             }
             if editing_keys.get() {
                 use gtk::gdk::Key;
+                let focused = window_keys.upgrade().and_then(|window| gtk::prelude::GtkWindowExt::focus(&window));
+                if tools_keys.owns(focused.as_ref()) && tools_keys.key(controller, key, mods, focused.as_ref()) {
+                    return gtk::glib::Propagation::Stop;
+                }
                 if crate::ui::shell::clipboard_edit(key, mods) {
                     match key {
                         Key::c | Key::C => view_keys.emit_copy_clipboard(),
@@ -352,6 +360,7 @@ impl App {
         self.lister = Some(ListerUi {
             window,
             view,
+            tools,
             reader,
             mode: ViewMode::Text,
             modes,
@@ -364,6 +373,15 @@ impl App {
             saved: 0,
             armed: None,
         });
+    }
+
+    // The find and line tools of the text being edited, in the F3 window or in the quick view.
+    pub(in crate::ui::app) fn edit_tool(&self, run: impl FnOnce(&crate::ui::textedit::EditTools)) {
+        if let Some(lister) = self.lister.as_ref().filter(|ui| ui.editing.get()) {
+            run(&lister.tools);
+        } else if let Some(edit) = self.quick_edit.as_ref().filter(|_| self.shell.editing.get()) {
+            run(&self.shell.panes[edit.pane].tools);
+        }
     }
 
     pub(in crate::ui::app) fn lister_editing(&self) -> bool {
@@ -462,6 +480,7 @@ impl App {
         lister.view.set_vexpand(true);
         lister.view.set_editable(true);
         lister.view.set_cursor_visible(true);
+        lister.tools.start();
         lister.view.grab_focus();
         lister.discard_button.set_visible(true);
         paint_edit(&lister.edit_button, true);
@@ -525,6 +544,7 @@ impl App {
         lister.view.set_editable(false);
         lister.view.set_hexpand(false);
         lister.view.set_vexpand(false);
+        lister.tools.stop();
         lister.discard_button.set_visible(false);
         paint_edit(&lister.edit_button, false);
         lister.window.set_title(Some(&title));
@@ -577,6 +597,7 @@ impl App {
         preview.set_vexpand(true);
         preview.set_editable(true);
         preview.set_cursor_visible(true);
+        self.shell.panes[pane].tools.start();
         // The pane may still show an image from the last quick view.
         self.shell.panes[pane].preview_kind.set_visible_child_name("text");
         preview.grab_focus();
@@ -685,6 +706,7 @@ impl App {
             pane.preview.set_editable(false);
             pane.preview.set_hexpand(false);
             pane.preview.set_vexpand(false);
+            pane.tools.stop();
         }
         paint_edit(&self.shell.edit_button, false);
         self.shell.window.set_title(Some(rust_commander::app_title()));

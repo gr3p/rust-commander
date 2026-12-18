@@ -756,6 +756,13 @@ window {{
 .pane-active {{
   border: 1px solid {border};
 }}
+/* The divider grabs only its own width, so it stays a narrow gap without borders. */
+paned.panes > separator.wide {{
+  min-width: 4px;
+  border: none;
+  margin: 0;
+  padding: 0;
+}}
 /* The top edge of the panes is the line under the drive tabs. */
 .pane,
 .pane-active {{

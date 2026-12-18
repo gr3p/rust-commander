@@ -131,6 +131,7 @@ struct Job {
 struct ListerUi {
     window: gtk::Window,
     view: gtk::TextView,
+    tools: super::textedit::EditTools,
     reader: lister::Reader,
     mode: ViewMode,
     modes: super::shell::CharsetBar,
@@ -2768,6 +2769,46 @@ impl App {
             || self.state.visible(PaneId::Left).len() != 2
         {
             errors.push("quick filter matches".into());
+        }
+
+        // Find steps round the end both ways, replace all is one undo step, and go to line moves the cursor.
+        {
+            let pane = &self.shell.panes[1];
+            let buffer = pane.preview.buffer();
+            buffer.set_text("one Two\nthree two\nfour");
+            pane.preview.set_editable(true);
+            pane.tools.start();
+            buffer.place_cursor(&buffer.start_iter());
+            pane.tools.fill("two", "2", "3");
+            let picked = || buffer.selection_bounds().map(|(start, end)| (start.offset(), end.offset()));
+            for (forward, want) in [(true, (4, 7)), (true, (14, 17)), (true, (4, 7)), (false, (14, 17))] {
+                if !pane.tools.find_step(forward) || picked() != Some(want) {
+                    errors.push(format!("find {} did not select {want:?}", if forward { "next" } else { "previous" }));
+                    break;
+                }
+            }
+            let text = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+            if pane.tools.replace_all() != 2 || text() != "one 2\nthree 2\nfour" {
+                errors.push(format!("replace all gave {:?}", text()));
+            }
+            buffer.undo();
+            if text() != "one Two\nthree two\nfour" {
+                errors.push(format!("one undo did not bring back the text: {:?}", text()));
+            }
+            if !pane.tools.go_to_line() || buffer.iter_at_mark(&buffer.get_insert()).line() != 2 {
+                errors.push("go to line".into());
+            }
+            pane.tools.toggle_wrap();
+            if pane.preview.wrap_mode() != gtk::WrapMode::WordChar {
+                errors.push("word wrap did not turn on".into());
+            }
+            pane.tools.toggle_wrap();
+            pane.tools.stop();
+            pane.preview.set_editable(false);
+            buffer.set_text("");
+        }
+        if !self.shell.paned.is_wide_handle() {
+            errors.push("the pane divider grabs clicks inside the panes".into());
         }
 
         // Last, since the guard queues a message that would run after this.

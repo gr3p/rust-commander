@@ -62,6 +62,7 @@ pub struct PaneUi {
     pub store: gio::ListStore,
     pub selection: gtk::SingleSelection,
     pub preview: gtk::TextView,
+    pub tools: super::textedit::EditTools,
     pub picture: gtk::Picture,
     pub picture_scroll: gtk::ScrolledWindow,
     pub preview_kind: gtk::Stack,
@@ -143,6 +144,9 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     paned.add_css_class("panes");
     paned.set_hexpand(true);
     paned.set_vexpand(true);
+    // A thin handle grabs 6 px into both panes, so a click at the left edge of the text dragged the divider.
+    // The wide handle grabs only itself. The theme keeps it narrow.
+    paned.set_wide_handle(true);
     paned.set_position(560);
     let left = pane(0, sender, &active);
     let right = pane(1, sender, &active);
@@ -281,6 +285,7 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     let tx = sender.clone();
     let win = window.clone();
     let editing_keys = Rc::clone(&editing);
+    let edit_tools = [left.tools.clone(), right.tools.clone()];
     keys.connect_key_pressed(move |controller, key, _, mods| {
         if claim_f12(key, mods) {
             return gtk::glib::Propagation::Stop;
@@ -294,6 +299,13 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
             return gtk::glib::Propagation::Stop;
         }
         let focused = relm4::gtk::prelude::GtkWindowExt::focus(&win);
+        if editing_keys.get() {
+            if let Some(tools) = edit_tools.iter().find(|tools| tools.owns(focused.as_ref())) {
+                if tools.key(controller, key, mods, focused.as_ref()) {
+                    return gtk::glib::Propagation::Stop;
+                }
+            }
+        }
         let typing = focused.as_ref().is_some_and(|widget| {
             let mut current = Some(widget.clone());
             while let Some(child) = current {
@@ -1570,6 +1582,10 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
     let preview_scroll = gtk::ScrolledWindow::new();
     preview_scroll.set_child(Some(&preview));
     preview_scroll.set_vexpand(true);
+    let tools = super::textedit::EditTools::new(&preview);
+    let preview_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    preview_text.append(&preview_scroll);
+    preview_text.append(&tools.root);
     let picture = gtk::Picture::new();
     picture.set_can_shrink(true);
     picture.set_content_fit(gtk::ContentFit::Contain);
@@ -1582,7 +1598,7 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
     picture_scroll.set_vexpand(true);
     picture_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
     let preview_kind = gtk::Stack::new();
-    preview_kind.add_named(&preview_scroll, Some("text"));
+    preview_kind.add_named(&preview_text, Some("text"));
     preview_kind.add_named(&picture_scroll, Some("image"));
     let player = PlayerView::new(sender);
     preview_kind.add_named(&player.root, Some("player"));
@@ -1680,6 +1696,7 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
         store,
         selection,
         preview,
+        tools,
         picture,
         picture_scroll,
         preview_kind,

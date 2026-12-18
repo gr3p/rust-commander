@@ -9,6 +9,7 @@ mod player;
 mod poster;
 mod row;
 mod shell;
+mod textedit;
 mod visual;
 
 pub use app::run;
