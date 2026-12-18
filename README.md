@@ -35,7 +35,7 @@ Early release (0.2): expect rough edges, and please [report them](https://github
 
 - **See what takes the space.** Press Ctrl+U and every row gets a size bar and a percentage, counted on all cores without leaving the disk. Press Ctrl+R and the counting follows you as you open folders, so you can dig down to the big ones.
 
-- **See before you open.** Preview text, images and thumbnails right next to your files, and edit in place.
+- **See before you open.** Preview text, images and thumbnails right next to your files. Press Ctrl+E to edit text in place with the built-in nano-style editor.
 
 - **Shrink your images.** Mark a batch of photos, press Ctrl+Shift+I and see what each one would save before anything is written. JPEG, PNG and WebP keep their format, BMP, GIF and TIFF become WebP, and you choose between compressed copies or replacing the originals. Afterwards every image shows green for saved or red for failed, with the total saved at the bottom.
 
