@@ -148,12 +148,14 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | View and edit | |
 | --- | --- |
 | F3 | View text, binary, hex, or pretty JSON in UTF-8, ANSI or ASCII. Images open in their own window |
-| Ctrl+E | Edit in place. The bar under the text shows the line and column |
-| Ctrl+F, F3 / Shift+F3 | While editing: find, then the next or previous match. The search goes round the ends; "Match case" is off by default |
-| Ctrl+H | While editing: replace one match or all of them. Ctrl+Z undoes Replace all in one step |
-| Ctrl+G | While editing: go to a line |
-| Alt+Z | While editing: wrap long lines |
-| Ctrl+Z / Ctrl+Shift+Z | While editing: undo / redo |
+| Ctrl+E | Edit in place, with keys after GNU nano. The two lines at the bottom show the main keys (^ is Ctrl, M- is Alt), and the status line shows the line and column. Ctrl+G lists every key |
+| Ctrl+F / Ctrl+B | While editing: search forward / backward. The prompt sits at the bottom, all matches light up as you type, and the one under the cursor shows in reverse colors. The search ignores case and finds text inside words; with no match it also ignores accents and separators, then allows a letter or two wrong. Alt+C, Alt+R and Alt+B in the prompt turn on case, regular expressions and backwards |
+| Alt+F, F3 / Alt+B, Shift+F3 | While editing: the next or previous match, round the ends |
+| Ctrl+R | While editing: replace, asking at each match (Y, N, A for all, Ctrl+C to stop). Ctrl+Z undoes All in one step, and marked text limits the replace to it |
+| Ctrl+/ or Alt+G | While editing: go to a line, or "line,column" |
+| Ctrl+K / Alt+6 / Ctrl+U | While editing: cut the line or the marked text (cuts in a row add up) / copy it / paste. Alt+A sets the mark, Alt+] jumps to the matching bracket |
+| Alt+N / Alt+S / Alt+I | While editing: line numbers / soft wrap / auto indent |
+| Ctrl+Z / Ctrl+Shift+Z | While editing: undo / redo, also Alt+U / Alt+E |
 | Ctrl+Q | Quick view in the other panel, editable |
 | Ctrl+Up / Ctrl+Down | Scroll the text in the quick view, while the cursor stays in the list. Ctrl+Page Up / Page Down scroll a page, Ctrl+Home jumps to the top |
 | L / R | In the quick view of an image, rotate it a quarter turn left or right. Only the view turns, the file is untouched |
