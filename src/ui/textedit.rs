@@ -123,6 +123,8 @@ const CONFIRM: &[Column] = &[
     ((" Y", "Yes", Cmd::Yes), Some((" N", "No", Cmd::No))),
     ((" A", "All", Cmd::All), Some(("^C", "Cancel", Cmd::Cancel))),
 ];
+// The answers in the order the arrows walk them: down each column of the bar, then the next column.
+const CHOICES: [Cmd; 4] = [Cmd::Yes, Cmd::No, Cmd::All, Cmd::Cancel];
 
 const LINE: &[Column] = &[
     (("^G", "Help", Cmd::Help), Some(("^C", "Cancel", Cmd::Cancel))),
@@ -149,7 +151,8 @@ Search
   ^B          Where Was: search backward
   M-F  F3     Next match
   M-B  ⇧F3    Previous match
-  ^R  ^\\      Replace, asking at each match: Y yes, N no, A all, ^C stop
+  ^R  ^\\      Replace, asking at each match: Y yes, N no, A all, ^C stop,
+              or pick with the arrows or Tab and press Enter
 
 All matches are highlighted while you type, and the one under the cursor shows in reverse colors. Search ignores case and finds text inside words. When nothing matches, it also ignores accents and separators (\"foobar\" finds \"foo_bar\" and \"FooBar\", \"sok\" finds \"sök\"), then accepts one or two wrong letters. Enter on an empty prompt repeats the last search.
 
@@ -244,6 +247,8 @@ struct State {
     chain: bool,
     hits: bool,
     repaint: bool,
+    // The answer Enter gives at "Replace this instance?", moved with the arrows or Tab.
+    choice: usize,
 }
 
 // The widgets' own handlers hold only a weak reference, else they would keep a closed F3 window's text alive.
@@ -366,6 +371,7 @@ impl EditTools {
                 chain: false,
                 hits: false,
                 repaint: false,
+                choice: 0,
             }),
             quiet: Cell::new(false),
             app: RefCell::new(None),
@@ -507,10 +513,19 @@ impl EditTools {
                     Key::a if !ctrl && !alt => Some(Cmd::All),
                     Key::c if ctrl && !alt => Some(Cmd::Cancel),
                     Key::Escape => Some(Cmd::Cancel),
+                    Key::Return | Key::KP_Enter | Key::ISO_Enter if !ctrl && !alt => Some(CHOICES[self.state.borrow().choice]),
                     _ => None,
                 };
                 if let Some(cmd) = cmd {
                     self.run(cmd);
+                } else if let Some(step) = choice_step(key, ctrl || alt) {
+                    let choice = {
+                        let mut state = self.state.borrow_mut();
+                        state.choice = (state.choice + CHOICES.len()).wrapping_add_signed(step) % CHOICES.len();
+                        state.choice
+                    };
+                    self.paint_bar();
+                    self.blink(CHOICES[choice]);
                 } else if app_key {
                     return false;
                 }
@@ -781,6 +796,11 @@ impl EditTools {
         if on {
             item.add_css_class("on");
         }
+        let state = self.state.borrow();
+        if state.mode == Mode::Confirm && CHOICES[state.choice] == cmd {
+            item.add_css_class("picked");
+        }
+        drop(state);
         let key = gtk::Label::new(Some(key));
         key.add_css_class("nano-key");
         self.keys.borrow_mut().push((cmd, key.clone()));
@@ -1006,7 +1026,9 @@ impl EditTools {
         if self.state.borrow().region.is_some() {
             return;
         }
-        if let Some((start, end)) = buffer.selection_bounds() {
+        // As in nano only marked text limits Replace. A word left selected by a search would otherwise shrink "All" to that word.
+        let marked = self.state.borrow().anchor.is_some();
+        if let Some((start, end)) = buffer.selection_bounds().filter(|(start, end)| marked || start.line() != end.line()) {
             let region = (buffer.create_mark(None, &start, true), buffer.create_mark(None, &end, false));
             self.state.borrow_mut().region = Some(region);
         }
@@ -1287,7 +1309,11 @@ impl EditTools {
             .map(|&(start, end)| (buffer.create_mark(None, &buffer.iter_at_offset(start as i32), false), buffer.create_mark(None, &buffer.iter_at_offset(end as i32), false)))
             .collect();
         self.drop_origin(false);
-        self.state.borrow_mut().confirm = Some(Confirm { hits: marks, at: 0, done: 0, with, regex });
+        {
+            let mut state = self.state.borrow_mut();
+            state.confirm = Some(Confirm { hits: marks, at: 0, done: 0, with, regex });
+            state.choice = 0;
+        }
         self.set_mode(Mode::Confirm);
         self.view.grab_focus();
         self.show_current();
@@ -1657,6 +1683,18 @@ fn main_key(key: Key, ctrl: bool, alt: bool, shift: bool) -> Option<Cmd> {
     None
 }
 
+// Arrows and Tab walk the answers of the replace question.
+fn choice_step(key: Key, chord: bool) -> Option<isize> {
+    if chord {
+        return None;
+    }
+    match key {
+        Key::Right | Key::Down | Key::KP_Right | Key::KP_Down | Key::Tab => Some(1),
+        Key::Left | Key::Up | Key::KP_Left | Key::KP_Up | Key::ISO_Left_Tab => Some(-1),
+        _ => None,
+    }
+}
+
 fn outside_key(key: Key, mods: ModifierType) -> Option<Cmd> {
     if !mods.contains(ModifierType::CONTROL_MASK) || mods.contains(ModifierType::ALT_MASK) {
         return None;
@@ -1820,6 +1858,16 @@ mod tests {
         assert_eq!(pick(&hits, 21, false, false), (0, true));
         assert_eq!(pick(&hits, 10, true, false), (0, false));
         assert_eq!(pick(&hits, 2, true, false), (2, true));
+    }
+
+    #[test]
+    fn arrows_and_tab_walk_the_replace_answers() {
+        assert_eq!(choice_step(Key::Right, false), Some(1));
+        assert_eq!(choice_step(Key::Tab, false), Some(1));
+        assert_eq!(choice_step(Key::ISO_Left_Tab, false), Some(-1));
+        assert_eq!(choice_step(Key::Up, false), Some(-1));
+        assert_eq!(choice_step(Key::Right, true), None);
+        assert_eq!(choice_step(Key::y, false), None);
     }
 
     #[test]

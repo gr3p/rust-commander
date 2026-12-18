@@ -2825,6 +2825,13 @@ impl App {
             if at() != 0 || painted() {
                 errors.push("cancel did not put the cursor back and clear the matches".into());
             }
+            // A search leaves its match selected; Replace must still cover the whole text.
+            tools.run(Cmd::WhereIs);
+            tools.type_prompt("two");
+            tools.accept();
+            if picked().is_none() {
+                errors.push("a search did not leave its match selected".into());
+            }
             tools.run(Cmd::Replace);
             tools.type_prompt("two");
             tools.accept();
@@ -2850,6 +2857,46 @@ impl App {
                 errors.push(format!("replace yes then no gave {:?} {:?}", text(), tools.message()));
             }
             buffer.undo();
+            // The answers by keyboard: Enter takes the picked one, the arrows and Tab move the pick.
+            buffer.place_cursor(&buffer.start_iter());
+            tools.run(Cmd::Replace);
+            tools.type_prompt("two");
+            tools.accept();
+            tools.type_prompt("X");
+            tools.accept();
+            let keys = gtk::EventControllerKey::new();
+            let focus = Some(pane.preview.clone().upcast::<gtk::Widget>());
+            let press = |key: Key| tools.key(&keys, key, ModifierType::empty(), focus.as_ref());
+            let picked_label = || {
+                let mut stack = vec![tools.root.clone().upcast::<gtk::Widget>()];
+                while let Some(widget) = stack.pop() {
+                    if widget.has_css_class("picked") {
+                        return widget.last_child().and_then(|label| label.downcast::<gtk::Label>().ok()).map(|label| label.text().to_string());
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(next) = child {
+                        child = next.next_sibling();
+                        stack.push(next);
+                    }
+                }
+                None
+            };
+            if picked_label().as_deref() != Some("Yes") {
+                errors.push(format!("the replace question did not start on Yes: {:?}", picked_label()));
+            }
+            press(Key::Return);
+            press(Key::Right);
+            press(Key::Tab);
+            press(Key::Down);
+            press(Key::Left);
+            if picked_label().as_deref() != Some("All") {
+                errors.push(format!("the arrows did not walk to All: {:?}", picked_label()));
+            }
+            press(Key::Return);
+            if text() != "one X\nthree X\nfour" || !tools.message().contains("Replaced 2 occurrences") {
+                errors.push(format!("Enter on Yes, then on All gave {:?} {:?}", text(), tools.message()));
+            }
+            buffer.set_text(original);
             tools.run(Cmd::GoTo);
             tools.type_prompt("3,2");
             tools.accept();

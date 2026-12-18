@@ -956,6 +956,14 @@ label.nano-label {{
   color: {fg};
   font-family: monospace;
 }}
+box.nano-item.picked {{
+  background: {sel};
+  box-shadow: inset 0 0 0 1px {accent};
+}}
+box.nano-item.picked label.nano-label {{
+  color: {bright};
+  font-weight: bold;
+}}
 box.nano-item.on label.nano-label {{
   color: {accent};
   font-weight: bold;

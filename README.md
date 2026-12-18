@@ -151,7 +151,7 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | Ctrl+E | Edit in place, with keys after GNU nano. The two lines at the bottom show the main keys (^ is Ctrl, M- is Alt), and the status line shows the line and column. Ctrl+G lists every key |
 | Ctrl+F / Ctrl+B | While editing: search forward / backward. The prompt sits at the bottom, all matches light up as you type, and the one under the cursor shows in reverse colors. The search ignores case and finds text inside words; with no match it also ignores accents and separators, then allows a letter or two wrong. Alt+C, Alt+R and Alt+B in the prompt turn on case, regular expressions and backwards |
 | Alt+F, F3 / Alt+B, Shift+F3 | While editing: the next or previous match, round the ends |
-| Ctrl+R | While editing: replace, asking at each match (Y, N, A for all, Ctrl+C to stop). Ctrl+Z undoes All in one step, and marked text limits the replace to it |
+| Ctrl+R | While editing: replace, asking at each match (Y, N, A for all, Ctrl+C to stop, or pick with the arrows or Tab and press Enter). Ctrl+Z undoes All in one step, and marked text limits the replace to it |
 | Ctrl+/ or Alt+G | While editing: go to a line, or "line,column" |
 | Ctrl+K / Alt+6 / Ctrl+U | While editing: cut the line or the marked text (cuts in a row add up) / copy it / paste. Alt+A sets the mark, Alt+] jumps to the matching bracket |
 | Alt+N / Alt+S / Alt+I | While editing: line numbers / soft wrap / auto indent |
