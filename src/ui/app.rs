@@ -445,6 +445,16 @@ impl SimpleComponent for App {
         let editing = Rc::clone(&shell.editing);
         let window = shell.window.clone();
         for pane in &shell.panes {
+            let tx = sender.input_sender().clone();
+            pane.tools.set_app(move |cmd| {
+                use super::textedit::AppCmd;
+                use rust_commander::commands::Act;
+                tx.emit(Msg::Run(match cmd {
+                    AppCmd::Save => Act::Save,
+                    AppCmd::Discard => Act::Discard,
+                    AppCmd::Exit => Act::LeaveEdit,
+                }))
+            });
             let quiet = Rc::clone(&edit_quiet);
             let editing = Rc::clone(&editing);
             let window = window.clone();
@@ -2771,39 +2781,125 @@ impl App {
             errors.push("quick filter matches".into());
         }
 
-        // Find steps round the end both ways, replace all is one undo step, and go to line moves the cursor.
+        // The nano-style editor: search with highlights and its looser steps, replace with confirm, go to line, cut and paste, mark, bracket and the options.
         {
+            use super::textedit::Cmd;
             let pane = &self.shell.panes[1];
+            let tools = &pane.tools;
             let buffer = pane.preview.buffer();
-            buffer.set_text("one Two\nthree two\nfour");
+            let original = "one Two\nthree two\nfour";
+            buffer.set_text(original);
             pane.preview.set_editable(true);
-            pane.tools.start();
+            tools.start();
             buffer.place_cursor(&buffer.start_iter());
-            pane.tools.fill("two", "2", "3");
+            let text = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
             let picked = || buffer.selection_bounds().map(|(start, end)| (start.offset(), end.offset()));
-            for (forward, want) in [(true, (4, 7)), (true, (14, 17)), (true, (4, 7)), (false, (14, 17))] {
-                if !pane.tools.find_step(forward) || picked() != Some(want) {
-                    errors.push(format!("find {} did not select {want:?}", if forward { "next" } else { "previous" }));
+            let at = || buffer.iter_at_mark(&buffer.get_insert()).offset();
+            let painted = || buffer.tag_table().lookup("find-hit").is_some_and(|tag| buffer.start_iter().forward_to_tag_toggle(Some(&tag)));
+            tools.run(Cmd::WhereIs);
+            tools.type_prompt("two");
+            if at() != 4 || !painted() {
+                errors.push(format!("typing a search did not move to and paint the first match: {}", at()));
+            }
+            tools.accept();
+            if !tools.message().contains("Match 1 of 2") {
+                errors.push(format!("search message {:?}", tools.message()));
+            }
+            for (cmd, want) in [(Cmd::Next, (14, 17)), (Cmd::Next, (4, 7)), (Cmd::Previous, (14, 17))] {
+                tools.run(cmd);
+                if picked() != Some(want) {
+                    errors.push(format!("{cmd:?} did not select {want:?}: {:?}", picked()));
                     break;
                 }
             }
-            let text = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
-            if pane.tools.replace_all() != 2 || text() != "one 2\nthree 2\nfour" {
-                errors.push(format!("replace all gave {:?}", text()));
+            tools.run(Cmd::WhereIs);
+            tools.type_prompt("THRÉÉ");
+            tools.accept();
+            if picked() != Some((8, 13)) || !tools.message().contains("ignoring accents") {
+                errors.push(format!("loose search gave {:?} {:?}", picked(), tools.message()));
+            }
+            buffer.place_cursor(&buffer.start_iter());
+            tools.run(Cmd::WhereIs);
+            tools.type_prompt("four");
+            tools.run(Cmd::Cancel);
+            if at() != 0 || painted() {
+                errors.push("cancel did not put the cursor back and clear the matches".into());
+            }
+            tools.run(Cmd::Replace);
+            tools.type_prompt("two");
+            tools.accept();
+            tools.type_prompt("2");
+            tools.accept();
+            tools.run(Cmd::All);
+            if text() != "one 2\nthree 2\nfour" || !tools.message().contains("Replaced 2 occurrences") {
+                errors.push(format!("replace all gave {:?} {:?}", text(), tools.message()));
             }
             buffer.undo();
-            if text() != "one Two\nthree two\nfour" {
+            if text() != original {
                 errors.push(format!("one undo did not bring back the text: {:?}", text()));
             }
-            if !pane.tools.go_to_line() || buffer.iter_at_mark(&buffer.get_insert()).line() != 2 {
-                errors.push("go to line".into());
+            buffer.place_cursor(&buffer.start_iter());
+            tools.run(Cmd::Replace);
+            tools.type_prompt("two");
+            tools.accept();
+            tools.type_prompt("X");
+            tools.accept();
+            tools.run(Cmd::Yes);
+            tools.run(Cmd::No);
+            if text() != "one X\nthree two\nfour" || !tools.message().contains("Replaced 1 occurrence") {
+                errors.push(format!("replace yes then no gave {:?} {:?}", text(), tools.message()));
             }
-            pane.tools.toggle_wrap();
-            if pane.preview.wrap_mode() != gtk::WrapMode::WordChar {
-                errors.push("word wrap did not turn on".into());
+            buffer.undo();
+            tools.run(Cmd::GoTo);
+            tools.type_prompt("3,2");
+            tools.accept();
+            let cursor = buffer.iter_at_mark(&buffer.get_insert());
+            if (cursor.line(), cursor.line_offset()) != (2, 1) {
+                errors.push(format!("go to 3,2 went to {:?}", (cursor.line(), cursor.line_offset())));
             }
-            pane.tools.toggle_wrap();
-            pane.tools.stop();
+            buffer.place_cursor(&buffer.start_iter());
+            tools.run(Cmd::Cut);
+            tools.run(Cmd::Cut);
+            if text() != "four" {
+                errors.push(format!("two cuts left {:?}", text()));
+            }
+            tools.run(Cmd::Paste);
+            if text() != original {
+                errors.push(format!("paste after two cuts gave {:?}", text()));
+            }
+            buffer.set_text("f(a[b])");
+            buffer.place_cursor(&buffer.iter_at_offset(1));
+            tools.run(Cmd::Bracket);
+            if at() != 6 {
+                errors.push(format!("to bracket went to {}", at()));
+            }
+            buffer.place_cursor(&buffer.start_iter());
+            tools.run(Cmd::Mark);
+            buffer.place_cursor(&buffer.iter_at_offset(3));
+            if picked() != Some((0, 3)) {
+                errors.push(format!("the mark did not select as the cursor moved: {:?}", picked()));
+            }
+            tools.run(Cmd::Copy);
+            tools.run(Cmd::Paste);
+            if text() != "f(af(a[b])" {
+                errors.push(format!("copy and paste of the marked text gave {:?}", text()));
+            }
+            tools.run(Cmd::Wrap);
+            tools.run(Cmd::Numbers);
+            if pane.preview.wrap_mode() != gtk::WrapMode::WordChar || pane.preview.gutter(gtk::TextWindowType::Left).is_none() {
+                errors.push("soft wrap or line numbers did not turn on".into());
+            }
+            tools.run(Cmd::Wrap);
+            tools.run(Cmd::Numbers);
+            tools.run(Cmd::Help);
+            if pane.preview.parent().is_some_and(|scroll| scroll.is_visible()) {
+                errors.push("help did not cover the text".into());
+            }
+            tools.run(Cmd::Help);
+            tools.stop();
+            if pane.preview.parent().is_some_and(|scroll| !scroll.is_visible()) || pane.preview.gutter(gtk::TextWindowType::Left).is_some() {
+                errors.push("leaving the editor did not restore the text view".into());
+            }
             pane.preview.set_editable(false);
             buffer.set_text("");
         }

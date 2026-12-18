@@ -288,6 +288,15 @@ impl App {
         modes.bar.append(&save_button);
         modes.bar.append(&discard_button);
         let tools = crate::ui::textedit::EditTools::new(&view);
+        let tx_tools = sender.input_sender().clone();
+        tools.set_app(move |cmd| {
+            use crate::ui::textedit::AppCmd;
+            tx_tools.emit(match cmd {
+                AppCmd::Save => Msg::SaveQuick,
+                AppCmd::Discard => Msg::DiscardQuick,
+                AppCmd::Exit => Msg::Key(gtk::gdk::Key::Escape, gtk::gdk::ModifierType::empty()),
+            })
+        });
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&scroll);
         column.append(&tools.root);

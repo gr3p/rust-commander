@@ -1940,7 +1940,8 @@ fn disk_usage_command_has_its_own_key() -> Result<(), String> {
     let follow: Vec<_> = catalog().iter().filter(|item| item.act == Act::DiskUsageFollow).collect();
     eq(follow.len(), 1, "follow in F1")?;
     eq(follow[0].keys, "Ctrl+U+R", "follow key")?;
-    eq(catalog().iter().filter(|item| item.keys.contains("Ctrl+R") || item.keys == "Ctrl+U+R").count(), 1, "Ctrl+R is free")
+    // The text editor takes its own keys first, so its Ctrl+R (replace) never reaches the panes.
+    eq(catalog().iter().filter(|item| item.act != Act::EditReplace && (item.keys.contains("Ctrl+R") || item.keys == "Ctrl+U+R")).count(), 1, "Ctrl+R is free")
 }
 
 fn usage_counts_inside_the_sandbox(dir: &Path) -> Result<(), String> {

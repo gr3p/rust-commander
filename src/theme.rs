@@ -661,6 +661,11 @@ pub fn marked_text(p: &Palette, color: &str) -> String {
     format!(".marked {{\n  color: {color};\n}}\n")
 }
 
+// Behind every search match in the editor; the current match uses the selection color.
+pub fn find_hit(p: &Palette) -> String {
+    mix(&p.background, &p.accent, 0.35)
+}
+
 // Accent pulled toward black. A raw accent flash reads as a pale wash.
 pub fn blink_color(p: &Palette) -> String {
     mix(&p.accent, "#000000", 0.42)
@@ -879,6 +884,85 @@ columnview > header > button {{
 textview, textview text {{
   background: {bg};
   color: {fg};
+}}
+textview text selection {{
+  background-color: {sel};
+  color: {bright};
+}}
+/* The editor's nano-style status line and shortcut bar: keys in reverse video, no buttons. */
+box.nano {{
+  background: {bg};
+  color: {fg};
+  border-top: 1px solid {muted};
+  font-family: monospace;
+}}
+box.nano-status {{
+  min-height: 24px;
+  padding: 0 6px;
+}}
+label.nano-message {{
+  background: {sel};
+  color: {bright};
+  padding: 0 6px;
+}}
+label.nano-message.error {{
+  background: {red};
+  color: {bg};
+}}
+label.nano-prompt {{
+  color: {bright};
+  font-weight: bold;
+}}
+entry.nano-entry {{
+  background: transparent;
+  color: {fg};
+  border: none;
+  box-shadow: none;
+  outline: none;
+  min-height: 0;
+  padding: 0 4px;
+  font-family: monospace;
+}}
+label.nano-pos {{
+  color: {dim};
+}}
+label.nano-pos.error {{
+  color: {red};
+}}
+keybar {{
+  padding: 0 2px 2px 2px;
+}}
+box.nano-item {{
+  padding: 1px 2px;
+  border-radius: 0;
+}}
+box.nano-item:hover {{
+  background: {rhov};
+}}
+label.nano-key {{
+  background: {accent};
+  color: {bg};
+  font-weight: bold;
+  font-family: monospace;
+  padding: 0 3px;
+  margin-right: 4px;
+}}
+label.nano-label {{
+  color: {fg};
+  font-family: monospace;
+}}
+box.nano-item.on label.nano-label {{
+  color: {accent};
+  font-weight: bold;
+}}
+textview.nano-help, textview.nano-help text {{
+  background: {bg};
+  color: {fg};
+}}
+linenumbers {{
+  background: {bg};
+  border-right: 1px solid {muted};
+  font-family: monospace;
 }}
 progressbar.job text {{
   font-size: 2.2em;

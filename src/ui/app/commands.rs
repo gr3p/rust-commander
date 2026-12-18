@@ -9,7 +9,7 @@ use rust_commander::state::PaneId;
 
 use super::{App, Ask};
 use crate::ui::msg::Msg;
-use crate::ui::textedit::Bar;
+use crate::ui::textedit::Cmd as EditCmd;
 
 impl App {
     pub(in crate::ui::app) fn cue(&self) -> Cue {
@@ -236,10 +236,11 @@ impl App {
             Act::LeaveEdit => {
                 self.leave_quick_edit(sender);
             }
-            Act::EditFind => self.edit_tool(|tools| tools.open(Bar::Find)),
-            Act::EditReplace => self.edit_tool(|tools| tools.open(Bar::Replace)),
-            Act::EditLine => self.edit_tool(|tools| tools.open(Bar::Line)),
-            Act::EditWrap => self.edit_tool(|tools| tools.toggle_wrap()),
+            Act::EditFind => self.edit_tool(|tools| tools.run(EditCmd::WhereIs)),
+            Act::EditReplace => self.edit_tool(|tools| tools.run(EditCmd::Replace)),
+            Act::EditLine => self.edit_tool(|tools| tools.run(EditCmd::GoTo)),
+            Act::EditWrap => self.edit_tool(|tools| tools.run(EditCmd::Wrap)),
+            Act::EditHelp => self.edit_tool(|tools| tools.run(EditCmd::Help)),
             Act::CopyImage => self.copy_preview_image(sender),
             Act::AudioToggle => self.audio_toggle(sender),
             Act::AudioSeek => self.audio_key_seek(true, false),
