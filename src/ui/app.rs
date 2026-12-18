@@ -2914,6 +2914,42 @@ impl App {
             if text() != "one X\nthree X\nfour" || !tools.message().contains("Replaced 2 occurrences") {
                 errors.push(format!("Enter on Yes, then on All gave {:?} {:?}", text(), tools.message()));
             }
+            let replace_a = |input: &str, offset, backwards, with: &str| {
+                buffer.set_text(input);
+                buffer.place_cursor(&buffer.iter_at_offset(offset));
+                tools.run(Cmd::Replace);
+                if backwards {
+                    tools.run(Cmd::Backwards);
+                }
+                tools.type_prompt("a");
+                tools.accept();
+                tools.type_prompt(with);
+                tools.accept();
+            };
+            replace_a("aa", 1, false, "X");
+            tools.run(Cmd::Yes);
+            tools.run(Cmd::Yes);
+            if text() != "XX" {
+                errors.push(format!("adjacent replacements overlapped after wrapping: {:?}", text()));
+            }
+            replace_a("a a a", 3, true, "öö");
+            if at() != 2 {
+                errors.push("backwards replace did not start at the previous match".into());
+            }
+            tools.run(Cmd::Yes);
+            if at() != 0 {
+                errors.push("backwards replace did not continue towards the start".into());
+            }
+            tools.run(Cmd::No);
+            tools.run(Cmd::All);
+            if text() != "a öö öö" {
+                errors.push(format!("backwards replace lost track of skipped or shifted matches: {:?}", text()));
+            }
+            replace_a(&"a\n".repeat(20_001), 0, true, "X");
+            tools.run(Cmd::All);
+            if text() != "X\n".repeat(20_001) || !tools.message().contains("Replaced 20001 occurrences") {
+                errors.push(format!("replace all stopped at the highlight limit: {:?}", tools.message()));
+            }
             buffer.set_text(original);
             tools.run(Cmd::GoTo);
             tools.type_prompt("3,2");

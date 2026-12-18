@@ -154,7 +154,7 @@ Search
   ^R  ^\\      Replace, asking at each match: Y yes, N no, A all, ^C stop,
               or pick with the arrows or Tab and press Enter
 
-All matches are highlighted while you type, and the one under the cursor shows in reverse colors. Search ignores case and finds text inside words. When nothing matches, it also ignores accents and separators (\"foobar\" finds \"foo_bar\" and \"FooBar\", \"sok\" finds \"sök\"), then accepts one or two wrong letters. Enter on an empty prompt repeats the last search.
+Up to 20,000 matches are highlighted while you type, and the one under the cursor shows in reverse colors. Search and Replace All still cover every match. Search ignores case and finds text inside words. When nothing matches, it also ignores accents and separators (\"foobar\" finds \"foo_bar\" and \"FooBar\", \"sok\" finds \"sök\"), then accepts one or two wrong letters. Enter on an empty prompt repeats the last search.
 
 In the search prompt
   M-C         Case sensitive
@@ -187,7 +187,7 @@ Press ^X, ^G, Esc or Q to close this help.
 ";
 
 // Matches painted at most; more than this would slow typing in the prompt.
-const LIMIT: usize = 20_000;
+const PAINT_LIMIT: usize = 20_000;
 const HISTORY: usize = 50;
 
 // Shared by both editors, as nano keeps them for the whole session.
@@ -222,9 +222,9 @@ fn remember(list: &mut Vec<String>, text: &str) {
     }
 }
 
-// One replace session: the matches still to ask about, kept as marks so earlier replacements do not move them.
+// Half-open character ranges in confirmation order. Adjacent matches must not share a moving GTK mark.
 struct Confirm {
-    hits: Vec<(gtk::TextMark, gtk::TextMark)>,
+    hits: Vec<(usize, usize)>,
     at: usize,
     done: usize,
     with: String,
@@ -460,7 +460,7 @@ impl EditTools {
         if self.mode() == Mode::Help {
             self.show_help(false);
         }
-        self.drop_confirm();
+        self.state.borrow_mut().confirm = None;
         self.drop_origin(false);
         self.drop_region();
         self.unset_mark();
@@ -886,6 +886,12 @@ impl EditTools {
         if !quiet && self.root.is_visible() {
             self.unset_mark();
         }
+        if !quiet && mode == Mode::Confirm {
+            // An edit outside the chooser invalidates the pending ranges.
+            self.finish_confirm();
+            self.say("Text changed; replace cancelled", true);
+            return;
+        }
         match mode {
             // The app paints syntax after each change and that clears every tag; matches would be stale anyway.
             Mode::Main | Mode::Help => {
@@ -978,7 +984,7 @@ impl EditTools {
         }
         let buffer = self.buffer();
         let tag = self.hit_tag();
-        for &(start, end) in hits {
+        for &(start, end) in hits.iter().take(PAINT_LIMIT) {
             buffer.apply_tag(&tag, &buffer.iter_at_offset(start as i32), &buffer.iter_at_offset(end as i32));
         }
         self.state.borrow_mut().hits = true;
@@ -1003,7 +1009,7 @@ impl EditTools {
 
     fn find(&self, needle: &str) -> Result<textfind::Found, String> {
         let options = shared(|s| s.options);
-        textfind::find_all(&self.text(), needle, options, LIMIT)
+        textfind::find_all(&self.text(), needle, options, usize::MAX)
     }
 
     // The match goes under the cursor, selected; with the mark set the cursor moves there and the region follows.
@@ -1299,19 +1305,21 @@ impl EditTools {
         let options = shared(|s| s.options);
         let regex = (options.regex && found.tier == Tier::Exact).then(|| textfind::compile(&needle, options).ok()).flatten();
         let mut hits = self.in_region(found.hits);
-        // Nano asks from the cursor to the end, then from the top.
-        let origin = self.origin_offset();
-        let first = hits.iter().position(|hit| hit.0 >= origin).unwrap_or(0);
+        if hits.is_empty() {
+            self.drop_prompt(true);
+            self.say(&format!("\"{}\" not found", short(&needle)), true);
+            return;
+        }
+        let backwards = shared(|s| s.backwards);
+        let (first, _) = pick(&hits, self.origin_offset(), backwards, true);
         hits.rotate_left(first);
-        let buffer = self.buffer();
-        let marks = hits
-            .iter()
-            .map(|&(start, end)| (buffer.create_mark(None, &buffer.iter_at_offset(start as i32), false), buffer.create_mark(None, &buffer.iter_at_offset(end as i32), false)))
-            .collect();
+        if backwards {
+            hits[1..].reverse();
+        }
         self.drop_origin(false);
         {
             let mut state = self.state.borrow_mut();
-            state.confirm = Some(Confirm { hits: marks, at: 0, done: 0, with, regex });
+            state.confirm = Some(Confirm { hits, at: 0, done: 0, with, regex });
             state.choice = 0;
         }
         self.set_mode(Mode::Confirm);
@@ -1327,20 +1335,14 @@ impl EditTools {
             self.finish_confirm();
             return;
         };
-        let buffer = self.buffer();
-        let (start, end) = (buffer.iter_at_mark(&start).offset() as usize, buffer.iter_at_mark(&end).offset() as usize);
         self.paint_confirm();
         self.show_hit((start, end));
         self.count.set_text(&format!("{} of {}", at + 1, total));
     }
 
     fn paint_confirm(&self) {
-        let buffer = self.buffer();
-        let hits: Vec<(usize, usize)> = match self.state.borrow().confirm.as_ref() {
-            Some(confirm) => confirm.hits[confirm.at.min(confirm.hits.len())..]
-                .iter()
-                .map(|(start, end)| (buffer.iter_at_mark(start).offset() as usize, buffer.iter_at_mark(end).offset() as usize))
-                .collect(),
+        let hits = match self.state.borrow().confirm.as_ref() {
+            Some(confirm) => confirm.hits[confirm.at..].iter().take(PAINT_LIMIT).copied().collect::<Vec<_>>(),
             None => return,
         };
         self.paint_hits(&hits);
@@ -1356,15 +1358,24 @@ impl EditTools {
         let current = self.state.borrow().confirm.as_ref().and_then(|c| c.hits.get(c.at).cloned().map(|hit| (hit, c.with.clone(), c.regex.clone())));
         let Some(((start, end), with, regex)) = current else { return };
         let buffer = self.buffer();
-        let (mut start, mut end) = (buffer.iter_at_mark(&start), buffer.iter_at_mark(&end));
-        let new = expand(&buffer.text(&start, &end, false), &with, regex.as_ref());
+        let (mut from, mut to) = (buffer.iter_at_offset(start as i32), buffer.iter_at_offset(end as i32));
+        let new = expand(&buffer.text(&from, &to, false), &with, regex.as_ref());
         self.quiet.set(true);
         buffer.begin_user_action();
-        buffer.delete(&mut start, &mut end);
-        buffer.insert(&mut start, &new);
+        buffer.delete(&mut from, &mut to);
+        buffer.insert(&mut from, &new);
         buffer.end_user_action();
         self.quiet.set(false);
         if let Some(confirm) = self.state.borrow_mut().confirm.as_mut() {
+            let new_end = start + new.chars().count();
+            if new_end != end {
+                for (left, right) in &mut confirm.hits[confirm.at + 1..] {
+                    if *left >= end {
+                        *left = *left - end + new_end;
+                        *right = *right - end + new_end;
+                    }
+                }
+            }
             confirm.done += 1;
         }
     }
@@ -1375,17 +1386,10 @@ impl EditTools {
             return;
         }
         let buffer = self.buffer();
-        let rest = match self.state.borrow().confirm.as_ref() {
-            Some(c) => {
-                let ranges: Vec<(usize, usize)> = c.hits[c.at.min(c.hits.len())..]
-                    .iter()
-                    .map(|(start, end)| (buffer.iter_at_mark(start).offset() as usize, buffer.iter_at_mark(end).offset() as usize))
-                    .collect();
-                (ranges, c.with.clone(), c.regex.clone())
-            }
+        let (mut ranges, with, regex) = match self.state.borrow().confirm.as_ref() {
+            Some(c) => (c.hits[c.at..].to_vec(), c.with.clone(), c.regex.clone()),
             None => return,
         };
-        let (mut ranges, with, regex) = rest;
         if ranges.is_empty() {
             return;
         }
@@ -1405,18 +1409,8 @@ impl EditTools {
         }
     }
 
-    fn drop_confirm(&self) -> Option<usize> {
-        let confirm = self.state.borrow_mut().confirm.take()?;
-        let buffer = self.buffer();
-        for (start, end) in &confirm.hits {
-            buffer.delete_mark(start);
-            buffer.delete_mark(end);
-        }
-        Some(confirm.done)
-    }
-
     fn finish_confirm(&self) {
-        let done = self.drop_confirm().unwrap_or(0);
+        let done = self.state.borrow_mut().confirm.take().map_or(0, |confirm| confirm.done);
         self.drop_region();
         self.clear_hits();
         self.set_mode(Mode::Main);
@@ -1838,7 +1832,7 @@ fn rebuild(text: &str, ranges: &[(usize, usize)], mut with: impl FnMut(&str) -> 
         out.push_str(&text[byte(kept)..byte(start)]);
         let new = with(&text[byte(start)..byte(end)]);
         out.push_str(&new);
-        cursor = out.chars().count();
+        cursor += start - kept + new.chars().count();
         kept = end;
         count += 1;
     }
