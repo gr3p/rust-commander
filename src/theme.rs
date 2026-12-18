@@ -705,8 +705,13 @@ colorbutton.flash > button {{
   border-color: {fill};
   box-shadow: inset 0 0 0 1px {fill};
 }}
+label.nano-key.flash {{
+  background: {fill};
+  color: {text};
+}}
 "#,
         fill = owned,
+        text = p.foreground,
     )
 }
 

@@ -2859,6 +2859,23 @@ impl App {
             }
             buffer.place_cursor(&buffer.start_iter());
             tools.run(Cmd::Cut);
+            let flashing = |name: &str| {
+                let mut stack = vec![tools.root.clone().upcast::<gtk::Widget>()];
+                while let Some(widget) = stack.pop() {
+                    if widget.has_css_class("nano-key") && widget.has_css_class("flash") && widget.downcast_ref::<gtk::Label>().is_some_and(|label| label.text() == name) {
+                        return true;
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(next) = child {
+                        child = next.next_sibling();
+                        stack.push(next);
+                    }
+                }
+                false
+            };
+            if !flashing("^K") {
+                errors.push("the key of a command did not blink in the bar".into());
+            }
             tools.run(Cmd::Cut);
             if text() != "four" {
                 errors.push(format!("two cuts left {:?}", text()));
@@ -2886,6 +2903,9 @@ impl App {
             }
             tools.run(Cmd::Wrap);
             tools.run(Cmd::Numbers);
+            if !flashing("M-N") {
+                errors.push("a toggle did not blink its key in the rebuilt bar".into());
+            }
             if pane.preview.wrap_mode() != gtk::WrapMode::WordChar || pane.preview.gutter(gtk::TextWindowType::Left).is_none() {
                 errors.push("soft wrap or line numbers did not turn on".into());
             }

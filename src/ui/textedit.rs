@@ -262,6 +262,8 @@ pub struct Parts {
     message: gtk::Label,
     position: gtk::Label,
     bar: KeyBar,
+    // The key of each shortcut in the bar, to blink when its command runs.
+    keys: RefCell<Vec<(Cmd, gtk::Label)>>,
     gutter: Gutter,
     state: RefCell<State>,
     // Set while the editor changes the text or the cursor itself, so the change handlers leave its state alone.
@@ -350,6 +352,7 @@ impl EditTools {
             message,
             position,
             bar,
+            keys: RefCell::default(),
             gutter: Gutter::new(view),
             state: RefCell::new(State {
                 mode: Mode::Main,
@@ -467,6 +470,17 @@ impl EditTools {
 
     // Keys of the editor, asked first while editing. True when the key was used here.
     pub fn key(&self, controller: &gtk::EventControllerKey, key: Key, mods: ModifierType, focused: Option<&gtk::Widget>) -> bool {
+        let used = self.take_key(controller, key, mods, focused);
+        // Save, Discard and undo are run by the app or the text view; their keys in the bar blink all the same.
+        if !used {
+            if let Some(cmd) = outside_key(key, mods) {
+                self.blink(cmd);
+            }
+        }
+        used
+    }
+
+    fn take_key(&self, controller: &gtk::EventControllerKey, key: Key, mods: ModifierType, focused: Option<&gtk::Widget>) -> bool {
         let ctrl = mods.contains(ModifierType::CONTROL_MASK);
         let alt = mods.contains(ModifierType::ALT_MASK);
         let shift = mods.contains(ModifierType::SHIFT_MASK);
@@ -507,7 +521,7 @@ impl EditTools {
                 if !in_entry {
                     // A click in the text leaves the prompt where nano would have kept it; the key then edits as usual.
                     self.drop_prompt(false);
-                    return self.key(controller, key, mods, focused);
+                    return self.take_key(controller, key, mods, focused);
                 }
                 if let Some(cmd) = prompt_key(mode, key, ctrl, alt) {
                     self.run(cmd);
@@ -572,10 +586,22 @@ impl EditTools {
         }
     }
 
+    // Runs the command, then blinks its key in the bar as it is now, so a toggle blinks in the bar it rebuilt.
     pub fn run(&self, cmd: Cmd) {
         if !self.root.is_visible() {
             return;
         }
+        self.exec(cmd);
+        self.blink(cmd);
+    }
+
+    fn blink(&self, cmd: Cmd) {
+        for (_, key) in self.keys.borrow().iter().filter(|(have, _)| *have == cmd) {
+            super::shell::blink_widget(key.upcast_ref());
+        }
+    }
+
+    fn exec(&self, cmd: Cmd) {
         let mode = self.mode();
         let main = !matches!(
             cmd,
@@ -743,6 +769,7 @@ impl EditTools {
             Cmd::Backwards => flags[5],
             _ => false,
         };
+        self.keys.borrow_mut().clear();
         let columns = table.iter().map(|(top, bottom)| (self.item(*top, on(top.2)), bottom.map(|bottom| self.item(bottom, on(bottom.2))))).collect();
         self.bar.set_columns(columns);
     }
@@ -756,6 +783,7 @@ impl EditTools {
         }
         let key = gtk::Label::new(Some(key));
         key.add_css_class("nano-key");
+        self.keys.borrow_mut().push((cmd, key.clone()));
         let label = gtk::Label::new(Some(label));
         label.add_css_class("nano-label");
         label.set_xalign(0.0);
@@ -1629,6 +1657,19 @@ fn main_key(key: Key, ctrl: bool, alt: bool, shift: bool) -> Option<Cmd> {
     None
 }
 
+fn outside_key(key: Key, mods: ModifierType) -> Option<Cmd> {
+    if !mods.contains(ModifierType::CONTROL_MASK) || mods.contains(ModifierType::ALT_MASK) {
+        return None;
+    }
+    match key.to_lower() {
+        Key::s => Some(Cmd::Save),
+        Key::d => Some(Cmd::Discard),
+        Key::z if mods.contains(ModifierType::SHIFT_MASK) => Some(Cmd::Redo),
+        Key::z => Some(Cmd::Undo),
+        _ => None,
+    }
+}
+
 fn prompt_key(mode: Mode, key: Key, ctrl: bool, alt: bool) -> Option<Cmd> {
     if key == Key::Escape {
         return Some(Cmd::Cancel);
@@ -1779,6 +1820,16 @@ mod tests {
         assert_eq!(pick(&hits, 21, false, false), (0, true));
         assert_eq!(pick(&hits, 10, true, false), (0, false));
         assert_eq!(pick(&hits, 2, true, false), (2, true));
+    }
+
+    #[test]
+    fn keys_run_elsewhere_still_name_their_command() {
+        let ctrl = ModifierType::CONTROL_MASK;
+        assert_eq!(outside_key(Key::s, ctrl), Some(Cmd::Save));
+        assert_eq!(outside_key(Key::D, ctrl | ModifierType::SHIFT_MASK), Some(Cmd::Discard));
+        assert_eq!(outside_key(Key::Z, ctrl | ModifierType::SHIFT_MASK), Some(Cmd::Redo));
+        assert_eq!(outside_key(Key::s, ModifierType::empty()), None);
+        assert_eq!(outside_key(Key::s, ctrl | ModifierType::ALT_MASK), None);
     }
 
     #[test]
