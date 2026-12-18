@@ -1363,6 +1363,18 @@ window.settings-win,
   background: {rsel};
   color: {bright};
 }}
+/* The window's own close button keeps the round title-bar look; the rule above would put a box around it. */
+.settings-win windowcontrols > button,
+.settings-win windowcontrols > button:hover,
+.settings-win windowcontrols > button:active {{
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}}
+/* Air between the tabs and the first setting. */
+.settings-win notebook > stack {{
+  padding-top: 12px;
+}}
 .settings-win separator {{
   background: {muted};
   min-height: 1px;
