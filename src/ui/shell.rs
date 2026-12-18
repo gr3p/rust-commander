@@ -1592,6 +1592,8 @@ fn pane(index: usize, sender: &relm4::Sender<super::msg::Msg>, active_pane: &Rc<
     picture.set_hexpand(true);
     picture.set_vexpand(true);
     picture.set_focusable(true);
+    // The same air around an image as around text.
+    picture.set_margin_all(8);
     let picture_scroll = gtk::ScrolledWindow::new();
     picture_scroll.set_child(Some(&picture));
     picture_scroll.set_hexpand(true);

@@ -30,6 +30,7 @@ fi
 cargo build --offline --bin rust-commander
 
 real_home=$HOME
+# The sandbox has no GPU, so GL crashes as soon as the smoke lets a frame draw. Cairo draws in software.
 set -- \
     --unshare-user --unshare-pid --unshare-net --die-with-parent \
     --proc /proc --dev /dev \
@@ -43,7 +44,8 @@ set -- \
     --setenv XDG_CONFIG_HOME /sandbox/.config \
     --setenv XDG_DATA_HOME /sandbox/.local/share \
     --setenv PATH /usr/bin:/bin \
-    --setenv RUST_COMMANDER_AUDIO_DEVICE null
+    --setenv RUST_COMMANDER_AUDIO_DEVICE null \
+    --setenv GSK_RENDERER cairo
 
 set -- "$@" --ro-bind "$socket" /sandbox/wayland-0 \
     --setenv XDG_RUNTIME_DIR /sandbox \

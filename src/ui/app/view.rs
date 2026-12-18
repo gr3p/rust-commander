@@ -268,6 +268,10 @@ impl App {
         let view = gtk::TextView::new();
         view.set_editable(false);
         view.set_monospace(true);
+        view.set_left_margin(8);
+        view.set_right_margin(8);
+        view.set_top_margin(8);
+        view.set_bottom_margin(8);
         view.buffer().set_text(&text);
         place_at_start(&view);
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_string();
@@ -1367,8 +1371,8 @@ fn lister_key(keys: &str, label: &str, make: impl Fn() -> Msg + 'static, sender:
 fn place_at_start(view: &gtk::TextView) {
     let buffer = view.buffer();
     buffer.place_cursor(&buffer.start_iter());
-    view.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.0);
-    if let Some(adj) = view.vadjustment() {
+    // Not scroll_to_mark: it aligns the first character itself, so a line wider than the view scrolls the left margin away.
+    for adj in [view.hadjustment(), view.vadjustment()].into_iter().flatten() {
         adj.set_value(adj.lower());
     }
 }
@@ -1435,8 +1439,7 @@ pub(in crate::ui::app) fn show_slot(ui: &crate::ui::shell::PaneUi, slot: &lister
             let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
             if current.as_str() != text {
                 buf.set_text(text);
-                let mut start = buf.start_iter();
-                ui.preview.scroll_to_iter(&mut start, 0.0, true, 0.0, 0.0);
+                place_at_start(&ui.preview);
             }
             paint_syntax(&ui.preview, name, syntax);
             None

@@ -2644,6 +2644,24 @@ impl App {
         if self.shell.panes[1].stack.visible_child_name().as_deref() != Some("preview") {
             errors.push("quick view hidden".into());
         }
+        // A line wider than the pane must not scroll the left margin out of sight.
+        {
+            let long = format!("https://example.com/?nonce={}\nshort line\n", "a1b2c3d4".repeat(30));
+            self.preview.set_body(PreviewBody::Text(long.into()));
+            self.sync();
+            // The pending scroll only lands when the view lays out and draws.
+            let context = gtk::glib::MainContext::default();
+            for _ in 0..100 {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let scrolled = self.shell.panes[1].preview.hadjustment().map(|adj| adj.value() - adj.lower());
+            if scrolled.is_some_and(|x| x != 0.0) {
+                errors.push(format!("a long line scrolled the quick view {scrolled:?} px sideways"));
+            }
+            self.preview.set_body(PreviewBody::Text("hello rust-commander\n".into()));
+            self.sync();
+        }
         let preview = self.shell.panes[1].preview.buffer();
         if !preview
             .text(&preview.start_iter(), &preview.end_iter(), false)
