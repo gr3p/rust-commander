@@ -101,6 +101,8 @@ fn dialog(parent: &gtk::Window, generation: u64, tx: relm4::Sender<Msg>) -> (gtk
         let (point_row, _, point) = labeled("Mount point", false);
         let (pass_row, _, pass) = labeled("Password", true);
         pass_row.set_visible(false);
+        point.set_placeholder_text(Some("/mnt/disk"));
+        pass.set_placeholder_text(Some("disk password"));
         let mount_btn = action_button("Mount");
         disk.append(&row("Disk", &choice));
         disk.append(&point_row);
@@ -124,7 +126,6 @@ fn dialog(parent: &gtk::Window, generation: u64, tx: relm4::Sender<Msg>) -> (gtk
     user.set_placeholder_text(Some("username"));
     secret.set_placeholder_text(Some("password"));
     net_point.set_placeholder_text(Some("/mnt/share"));
-    net_point.set_text("/mnt/share");
     let net_btn = action_button("Mount");
     net.append(&row("Type", &kind));
     net.append(&server_row);
@@ -314,7 +315,10 @@ fn wire_net(
     }
     shell::on_click(button, move || {
         let (uid, gid) = mount::ids();
-        let text = point.text();
+        let mut text = point.text();
+        if text.trim().is_empty() {
+            text = point.placeholder_text().unwrap_or_default();
+        }
         let job = if kind.selected() == 1 {
             mount::nfs_job(server.text().as_str(), share.text().as_str(), text.as_str())
         } else {
@@ -376,13 +380,13 @@ fn launch(
 
 fn watch_share(share: &gtk::Entry, point: &gtk::Entry) {
     let point = point.clone();
-    let auto = Rc::new(RefCell::new(String::from("/mnt/share")));
+    let auto = Rc::new(RefCell::new(String::new()));
     share.connect_changed(move |entry| {
         if entry.text().trim().is_empty() {
             return;
         }
         let next = format!("/mnt/{}", mount::point_name(entry.text().as_str()));
-        if point.text().as_str() == auto.borrow().as_str() {
+        if point.text().is_empty() || point.text().as_str() == auto.borrow().as_str() {
             point.set_text(&next);
             *auto.borrow_mut() = next;
         }
