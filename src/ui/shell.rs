@@ -799,7 +799,8 @@ pub fn popup_rows(
             let menu = menu.clone();
             let on_pick = Rc::clone(&on_pick);
             let weak = button.downgrade();
-            blink_then(button.upcast_ref(), move || {
+            // The short flash: a full blink holds the menu open and the action back for the whole blink.
+            flash_then(button.upcast_ref(), move || {
                 if weak.upgrade().is_none_or(|button| !button.is_mapped()) {
                     return;
                 }
