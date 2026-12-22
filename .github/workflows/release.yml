@@ -86,7 +86,11 @@ jobs:
           mkdir -p "$dir"
           apt-ftparchive packages pool > "$dir/Packages"
           gzip -9kf "$dir/Packages"
+          # By hash: Pages caches each path for 10 minutes, so a fixed Packages can be older than the InRelease
+          # fetched with it. apt then keeps that old list until the next release. A hashed path is never stale.
           apt-ftparchive \
+            -o APT::FTPArchive::DoByHash=true \
+            -o APT::FTPArchive::By-Hash-Keep=10 \
             -o APT::FTPArchive::Release::Origin="Rust Commander" \
             -o APT::FTPArchive::Release::Label="Rust Commander" \
             -o APT::FTPArchive::Release::Suite=resolute \
