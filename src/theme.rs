@@ -651,7 +651,7 @@ pub fn cursor_bar(p: &Palette, color: &str, alpha: u8, text: &str, frame: bool) 
         )
     };
     format!(
-        "frame.pane columnview > listview > row:selected,\nframe.pane columnview > listview > row:selected > cell,\nframe.pane gridview > child:selected {{\n  background-color: transparent;\n  background-image: none;\n  color: {idle};\n}}\n{active}frame.pane-active gridview > child:selected {{\n  border-color: {color};\n}}\n"
+        "frame.pane columnview > listview > row:selected,\nframe.pane columnview > listview > row:selected > cell,\nframe.pane gridview > child:selected {{\n  background-color: transparent;\n  background-image: none;\n  color: {idle};\n}}\n{active}frame.pane-active gridview > child:selected > .thumb-cell {{\n  border-color: {color};\n}}\n"
     )
 }
 
@@ -811,9 +811,17 @@ label.icon-glyph {{
   padding: 0;
   margin: 0 {icon_gap}px 0 0;
 }}
-/* Thumbnail cells always carry a border, so the cursor ring does not shift the grid. */
+/* GTK's own cell has no edge, so a right-click anywhere in it lands on the file. The ring sits on the content. */
 frame.pane gridview > child,
 frame.pane-active gridview > child {{
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+}}
+/* Always a border, so the cursor ring does not shift the grid. */
+frame.pane gridview > child > .thumb-cell {{
+  padding: 3px;
   border: 2px solid transparent;
   border-radius: 4px;
 }}

@@ -136,7 +136,7 @@ fn watch_menu(item: &relm4::gtk::ListItem, pane: usize, sender: &relm4::Sender<c
     // Weak: the item owns the child that owns this gesture.
     let row = item.downgrade();
     let tx = sender.clone();
-    click.connect_pressed(move |gesture, _, _, _| {
+    click.connect_pressed(move |gesture, _, x, y| {
         let Some(widget) = gesture.widget() else { return };
         let Some(row) = row.upgrade() else { return };
         let pos = row.position();
@@ -157,7 +157,9 @@ fn watch_menu(item: &relm4::gtk::ListItem, pane: usize, sender: &relm4::Sender<c
         let music = file && (rust_commander::audio::can_play(&name) || obj.marked());
         let items = rust_commander::commands::row_menu(parent, dir, archive, image, music);
         let tx = tx.clone();
-        crate::ui::shell::popup_rows(&widget, &items, None, move |act| {
+        // A thumbnail opens it at the pointer: the cell is tall, and a menu under or over all of it may not fit.
+        let at = widget.has_css_class("thumb-cell").then_some((x, y));
+        crate::ui::shell::popup_rows(&widget, &items, at, move |act| {
             tx.emit(crate::ui::msg::Msg::RowAct(pane, act));
         });
     });
