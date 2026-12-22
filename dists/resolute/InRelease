@@ -1,34 +1,35 @@
 -----BEGIN PGP SIGNED MESSAGE-----
 Hash: SHA512
 
+Acquire-By-Hash: yes
 Architectures: amd64
 Codename: resolute
 Components: main
-Date: Tue, 22 Dec 2026 17:47:30 +0000
+Date: Tue, 22 Dec 2026 19:09:26 +0000
 Description: Rust Commander
 Label: Rust Commander
 Origin: Rust Commander
 Suite: resolute
 MD5Sum:
- 2491027edf1a34ffe0dae8b5851d9d08             1494 Release
- 87b60812f848cf59c5701cc04f971c6a             1083 main/binary-amd64/Packages
- eb96ec513471b9ee5c9f7a823421ab10              706 main/binary-amd64/Packages.gz
+ e291d248f091f72bdda6386f4805dcb9             1494 Release
+ 056f863cc0f5f7b20767c56c19e86e09             1083 main/binary-amd64/Packages
+ 412b4de5e9d0f3f9d3301811448de47c              704 main/binary-amd64/Packages.gz
 SHA1:
- 85f643994e81795beb329db4d54684f3a21e969c             1494 Release
- 4f2fa546d9a28b0a4ea739bf066d41e470add955             1083 main/binary-amd64/Packages
- 881a53964a0d0b0a5dd85debab63ecd54deb97c6              706 main/binary-amd64/Packages.gz
+ 743e7c5d4f51eebefed702914a8fec8836bfce7f             1494 Release
+ 41729b99bfe27702d972ec5a2a72166e03ea71d4             1083 main/binary-amd64/Packages
+ 6de9aa0550f73d4a3dc697e4a67b365b6417c4b1              704 main/binary-amd64/Packages.gz
 SHA256:
- 3a466c3f932f16b746d0efd63f48e84a60ee59001cb785b9198b702e10c7f1e6             1494 Release
- c50996fc6fcb959064b0768ba1db55e6889ef39c9a99a5bc4167cb2746c9bb7b             1083 main/binary-amd64/Packages
- 568706ebaada0b95e1d182292cb456cb49186d8f1c856883f261f8f2a5536d06              706 main/binary-amd64/Packages.gz
+ 9d95e985e89d036c686f9d358d4ff66f25d5741975e657dc7bd323aa97e5765f             1494 Release
+ 25b1cb6d7598852cf9bc9b9ac5a18bd1b6dc958596c0b868fab4c76e0f1ed198             1083 main/binary-amd64/Packages
+ 16ef606b1b8b395a06b9e5eec143b4bbb58c3ec539b2e1b685273afd0f77edb6              704 main/binary-amd64/Packages.gz
 SHA512:
- fd11781cd7d1125f6d2952d9c5c8f7f8976593dba894a023c5baddb8ff363cabfb966573da7c3d5fa85a0fa005be5f17e744b16db57d5e714fcc6740a1c0c315             1494 Release
- c69f33782d22afdffafae9eebbadf3f1fe58d50b32de1cebcbc9b955f05c560d10f8a9897e8147af6d658fb979cb00e38c018675a838564a0a7f889451d19050             1083 main/binary-amd64/Packages
- 2465952d35af7032ebd24e898de6d6e6f1e4ee64fed7b70316897df3eb364894cbc44f356ac5da5b12064346a972d800d8a5c0f57d48a614d1cb6f125fa27881              706 main/binary-amd64/Packages.gz
+ feab8054ff670dd84d572673fb85dadbba7c82907e16a993e598499d2c26d519bdd0010404a5fdda9170ca53ae8403b50d0cb3a7118957a39d8d7796f03e8d84             1494 Release
+ 1ef39e036f01a16f6725be529a93570d97d53465fefc8910eb7274e63fd3a9e449d3ce1cdda2b7af7e52e16ebc3a1776f7931ae1c7cf6d587faf5a4c03abfe58             1083 main/binary-amd64/Packages
+ 648374320dd99828efdeadaf6a12bf7d7e3d010366fec50f5c9761a7e5bc75e81a15f9fefee33bc244e85aea6e10f41ad26ea2250e9e7d26b11d38025ce5ab5a              704 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQQIA7cT92yM+4y9PJWyA8rrK4QdOgUCayq3sgAKCRCyA8rrK4Qd
-OunMAQDrR/JEhvk8WlkTsLrdBYM++7jcCswQGiEteVp0WZDduQD+M+g2X5ubt2I7
-HITp7dgc2suwTCA0+o2n4SdyEiibZgw=
-=7NlF
+iHUEARYKAB0WIQQIA7cT92yM+4y9PJWyA8rrK4QdOgUCayrK5gAKCRCyA8rrK4Qd
+OmdWAP9VHMGfCwUrdobCxewg9tbJQc8zKw86hm80Nz/LnaA7jwD/dpx+CLi1wEmB
+JxF0Qoa5ltKGVoIGvH/+9DJxxIiq/As=
+=w5gH
 -----END PGP SIGNATURE-----
