@@ -821,7 +821,8 @@ frame.pane-active gridview > child {{
 }}
 /* Always a border, so the cursor ring does not shift the grid. */
 frame.pane gridview > child > .thumb-cell {{
-  padding: 3px;
+  margin: 0;
+  padding: 15px;
   border: 2px solid transparent;
   border-radius: 4px;
 }}
@@ -1188,6 +1189,11 @@ popover.file-menu contents {{
   padding: 6px;
   min-width: 240px;
 }}
+/* GTK's own `gridview > child box` margin and spacing would reach a menu opened on a thumbnail. */
+popover.file-menu box {{
+  margin: 0;
+  border-spacing: 0;
+}}
 popover.file-menu separator {{
   background: {muted};
   min-height: 1px;
@@ -1204,6 +1210,7 @@ button.menu-row {{
   min-width: 0;
 }}
 button.menu-row:hover,
+button.menu-row.menu-at,
 button.menu-row:focus,
 button.menu-row:focus-visible {{
   background: {rhov};

@@ -287,6 +287,9 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     let editing_keys = Rc::clone(&editing);
     let edit_tools = [left.tools.clone(), right.tools.clone()];
     keys.connect_key_pressed(move |controller, key, _, mods| {
+        if file_menu_key(key) {
+            return gtk::glib::Propagation::Stop;
+        }
         if claim_f12(key, mods) {
             return gtk::glib::Propagation::Stop;
         }
@@ -379,6 +382,25 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
     });
     keys.connect_key_released(|_, key, _, _| release_f12(key));
     window.add_controller(keys);
+    // A click anywhere in the window closes the file menu and still does what it does.
+    let menu_click = gtk::GestureClick::new();
+    menu_click.set_button(0);
+    menu_click.set_exclusive(false);
+    menu_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    menu_click.connect_pressed(|gesture, _, _, _| {
+        // A click in the menu passes through the window too, as the menu hangs off a widget in it.
+        let surface = gesture.current_event().and_then(|event| event.surface());
+        if !surface.is_some_and(|surface| in_file_menu(&surface)) {
+            close_file_menu();
+        }
+        gesture.set_state(gtk::EventSequenceState::Denied);
+    });
+    window.add_controller(menu_click);
+    window.connect_is_active_notify(|window| {
+        if !window.is_active() {
+            close_file_menu();
+        }
+    });
 
     Shell {
         window: window.clone(),
@@ -740,14 +762,13 @@ pub fn popup_rows(
     at: Option<(f64, f64)>,
     on_pick: impl Fn(rust_commander::commands::RowAct) + 'static,
 ) {
-    use std::cell::RefCell;
-    thread_local! {
-        static OPEN: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
-    }
     let on_pick = Rc::new(on_pick);
     let menu = gtk::Popover::new();
     menu.add_css_class("file-menu");
     menu.set_has_arrow(false);
+    // No grab: the click that closes the menu also reaches the file under it. close_file_menu does the closing.
+    menu.set_autohide(false);
+    let mut rows = Vec::new();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let mut seen = None;
     for item in items {
@@ -789,27 +810,92 @@ pub fn popup_rows(
             });
         });
         column.append(&button);
+        rows.push(button);
     }
     menu.set_child(Some(&column));
     menu.set_parent(anchor);
     if let Some((x, y)) = at {
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     }
-    let tracked = menu.clone();
     menu.connect_closed(move |menu| {
-        let same = OPEN.with(|open| open.borrow().as_ref().is_some_and(|current| current == menu));
+        let same = FILE_MENU.with(|open| open.borrow().as_ref().is_some_and(|current| &current.menu == menu));
         if same {
-            OPEN.with(|open| drop(open.borrow_mut().take()));
+            FILE_MENU.with(|open| drop(open.borrow_mut().take()));
         }
         let menu = menu.clone();
         gtk::glib::idle_add_local_once(move || menu.unparent());
     });
-    let old = OPEN.with(|open| open.borrow_mut().take());
-    if let Some(old) = old {
-        old.popdown();
-    }
-    OPEN.with(|open| *open.borrow_mut() = Some(tracked));
+    close_file_menu();
+    FILE_MENU.with(|open| *open.borrow_mut() = Some(FileMenu { menu: menu.clone(), rows, at: Cell::new(None) }));
     menu.popup();
+}
+
+struct FileMenu {
+    menu: gtk::Popover,
+    rows: Vec<gtk::Button>,
+    // The row the arrow keys are on.
+    at: Cell<Option<usize>>,
+}
+
+thread_local! {
+    static FILE_MENU: std::cell::RefCell<Option<FileMenu>> = const { std::cell::RefCell::new(None) };
+}
+
+fn in_file_menu(surface: &gtk::gdk::Surface) -> bool {
+    FILE_MENU.with(|open| open.borrow().as_ref().and_then(|open| open.menu.surface()).is_some_and(|menu| &menu == surface))
+}
+
+fn close_file_menu() -> bool {
+    let Some(open) = FILE_MENU.with(|open| open.borrow_mut().take()) else { return false };
+    open.menu.popdown();
+    true
+}
+
+// The menu has no grab, so its keys arrive at the window. They are the menu's while it is open.
+fn file_menu_key(key: gtk::gdk::Key) -> bool {
+    use gtk::gdk::Key;
+    let open = FILE_MENU.with(|open| open.borrow().as_ref().map(|open| (open.rows.clone(), open.at.get())));
+    let Some((rows, at)) = open else { return false };
+    let step = |delta: isize| {
+        if rows.is_empty() {
+            return;
+        }
+        let n = rows.len() as isize;
+        let next = match at {
+            Some(at) => (at as isize + delta).rem_euclid(n),
+            None if delta > 0 => 0,
+            None => n - 1,
+        } as usize;
+        for (i, row) in rows.iter().enumerate() {
+            if i == next {
+                row.add_css_class("menu-at");
+            } else {
+                row.remove_css_class("menu-at");
+            }
+        }
+        FILE_MENU.with(|open| {
+            if let Some(open) = open.borrow().as_ref() {
+                open.at.set(Some(next));
+            }
+        });
+    };
+    match key {
+        Key::Up | Key::KP_Up => step(-1),
+        Key::Down | Key::KP_Down => step(1),
+        Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::space => {
+            if let Some(row) = at.and_then(|at| rows.get(at)) {
+                row.emit_clicked();
+            } else {
+                close_file_menu();
+            }
+        }
+        Key::Shift_L | Key::Shift_R | Key::Control_L | Key::Control_R | Key::Alt_L | Key::Alt_R | Key::Super_L | Key::Super_R => {}
+        // Escape, and any other key, only closes it. A Delete meant for the menu must not reach the list.
+        _ => {
+            close_file_menu();
+        }
+    }
+    true
 }
 
 pub fn blink_drive(button: &gtk::Button) {
