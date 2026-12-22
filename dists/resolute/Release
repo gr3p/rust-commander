@@ -1,24 +1,24 @@
 Architectures: amd64
 Codename: resolute
 Components: main
-Date: Sat, 19 Dec 2026 07:54:34 +0000
+Date: Tue, 22 Dec 2026 17:47:30 +0000
 Description: Rust Commander
 Label: Rust Commander
 Origin: Rust Commander
 Suite: resolute
 MD5Sum:
- 602dc308cc37f501ae201e13e23712f8             1494 Release
- f2f4e5db39168b4f6e279e3538eca739             1083 main/binary-amd64/Packages
- 488a82beb2591a4af4a28d717c516e64              705 main/binary-amd64/Packages.gz
+ 2491027edf1a34ffe0dae8b5851d9d08             1494 Release
+ 87b60812f848cf59c5701cc04f971c6a             1083 main/binary-amd64/Packages
+ eb96ec513471b9ee5c9f7a823421ab10              706 main/binary-amd64/Packages.gz
 SHA1:
- 9dbc8bd5699d4c58968d6ed97bf9c63065b94a86             1494 Release
- e17c108d63fb6d190805b60ad40da44b9e2ab3ba             1083 main/binary-amd64/Packages
- 4298b3986eef6f50ac9fc5b587c33988becdc03d              705 main/binary-amd64/Packages.gz
+ 85f643994e81795beb329db4d54684f3a21e969c             1494 Release
+ 4f2fa546d9a28b0a4ea739bf066d41e470add955             1083 main/binary-amd64/Packages
+ 881a53964a0d0b0a5dd85debab63ecd54deb97c6              706 main/binary-amd64/Packages.gz
 SHA256:
- e326898a639755c92949935b80201fcef168b0c208253a5ce90eb8ae921c0722             1494 Release
- 5fef4dbc16984035a359d5906e7e7d0d446caa24a5fa82e5e7c74db96cea08e3             1083 main/binary-amd64/Packages
- 0796f0444af9159ce409293e724ded6427cfc0ad1d85ce844454492f098d05db              705 main/binary-amd64/Packages.gz
+ 3a466c3f932f16b746d0efd63f48e84a60ee59001cb785b9198b702e10c7f1e6             1494 Release
+ c50996fc6fcb959064b0768ba1db55e6889ef39c9a99a5bc4167cb2746c9bb7b             1083 main/binary-amd64/Packages
+ 568706ebaada0b95e1d182292cb456cb49186d8f1c856883f261f8f2a5536d06              706 main/binary-amd64/Packages.gz
 SHA512:
- a8c1a1a508e31ccfb2183808fc3267fd9324f9f5c4c2536dc4d36bfbc372b18255fef75d535f77db9fbf038a7d71d21f53946252e6a66a0843a444ed177f6202             1494 Release
- 83978becf334ff5e87e7a963bb68d323e6aaf0e2bb25f7f58797e50ae5cf23ceeb7d1a8f442902472081552e140317f22503649c4a1d94c942bc1e80aefb53f5             1083 main/binary-amd64/Packages
- 5b9bd962d53a872c5afdaebb912e1f2712192fadd21fcceb206b7e8e300c41cf6a3548d25db79f46e89fe9938664d43df764a06ac8392aa78b0d244e1df87b3b              705 main/binary-amd64/Packages.gz
+ fd11781cd7d1125f6d2952d9c5c8f7f8976593dba894a023c5baddb8ff363cabfb966573da7c3d5fa85a0fa005be5f17e744b16db57d5e714fcc6740a1c0c315             1494 Release
+ c69f33782d22afdffafae9eebbadf3f1fe58d50b32de1cebcbc9b955f05c560d10f8a9897e8147af6d658fb979cb00e38c018675a838564a0a7f889451d19050             1083 main/binary-amd64/Packages
+ 2465952d35af7032ebd24e898de6d6e6f1e4ee64fed7b70316897df3eb364894cbc44f356ac5da5b12064346a972d800d8a5c0f57d48a614d1cb6f125fa27881              706 main/binary-amd64/Packages.gz
