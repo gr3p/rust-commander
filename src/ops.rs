@@ -85,8 +85,8 @@ pub fn transfer(
                 format!("{} is inside {}. Choose a destination outside the source folder.", dest.display(), src.display()),
             ));
         }
-        match one(src, dest, kind, &mut policy, cancel, pause, &mut done, total, progress, conflict, true) {
-            Ok(Stop::Continue) => {}
+        match one(src, dest, kind, &mut policy, cancel, pause, &mut done, total, progress, conflict, true, None) {
+            Ok(Stop::Continue | Stop::Skipped) => {}
             Ok(Stop::Cancel) => {
                 return Ok(Report {
                     cancelled: true,
@@ -165,6 +165,7 @@ fn count_all(items: &[(PathBuf, PathBuf)], cancel: &AtomicBool, progress: &mut d
 
 enum Stop {
     Continue,
+    Skipped,
     Cancel,
 }
 
@@ -180,16 +181,14 @@ fn one(
     progress: &mut dyn FnMut(&Progress),
     conflict: &mut dyn FnMut(&Path, &Path) -> Choice,
     make_parent: bool,
+    mut remove_after_publish: Option<&mut Vec<(PathBuf, fs::Metadata)>>,
 ) -> io::Result<Stop> {
     hold(pause, cancel)?;
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(Stop::Cancel);
-    }
     let meta = fs::symlink_metadata(src)?;
     let is_link = meta.file_type().is_symlink();
     let is_dir = meta.is_dir();
 
-    let mut target = Target::new(dest)?;
+    let target = Target::new(dest)?;
     let existing = &target.existing;
     if kind == Kind::Sync && is_dir {
         use std::os::unix::fs::DirBuilderExt;
@@ -207,32 +206,64 @@ fn one(
         }
     }
     let merge = is_dir && !is_link && dest.is_dir();
-    if existing.is_some() && !merge {
-        if existing.as_ref().is_some_and(|old| old.is_dir()) {
+    if let Some(old) = existing.as_ref().filter(|_| !merge) {
+        if old.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("cannot replace folder {} with a file", dest.display()),
             ));
         }
+        // Overwriting files in bulk never authorizes replacing a file with a folder.
         let choice = match *policy {
-            Policy::Ask => conflict(src, dest),
-            Policy::Overwrite => Choice::Overwrite,
+            Policy::Overwrite if !is_dir => Choice::Overwrite,
             Policy::Skip => Choice::Skip,
+            _ => conflict(src, dest),
         };
         match choice {
             Choice::Cancel => return Ok(Stop::Cancel),
-            Choice::Skip => return bump(done, total, src, progress),
-            Choice::SkipAll => {
-                *policy = Policy::Skip;
-                return bump(done, total, src, progress);
+            Choice::Skip | Choice::SkipAll => {
+                if choice == Choice::SkipAll {
+                    *policy = Policy::Skip;
+                }
+                return bump(done, total, src, progress).map(|_| Stop::Skipped);
             }
-            Choice::OverwriteAll => *policy = Policy::Overwrite,
-            Choice::Overwrite => {}
+            Choice::OverwriteAll if !is_dir => *policy = Policy::Overwrite,
+            Choice::Overwrite | Choice::OverwriteAll => {}
         }
-        // A file or link is replaced by the final rename, so a failed copy keeps the old one.
         if is_dir {
-            fs::remove_file(dest)?;
-            target.existing = None;
+            if kind == Kind::Move {
+                let n = count_entries(src);
+                hold(pause, cancel)?;
+                require_unchanged(src, &meta)?;
+                match exchange_folder(src, dest, old) {
+                    Ok(()) => return bump_n(done, total, dest, n, progress),
+                    Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            // A copy or cross-device move must finish beside the old file before replacing it.
+            let staging = tempfile::Builder::new().prefix(".rust-commander-partial-")
+                .tempdir_in(dest.parent().unwrap_or(Path::new(".")))?;
+            let folder = staging.path().join("folder");
+            let mut removals = Vec::new();
+            let pending = (kind == Kind::Move).then_some(&mut removals);
+            match one(src, &folder, Kind::Copy, policy, cancel, pause, done, total, progress, conflict, false, pending)? {
+                Stop::Cancel => return Ok(Stop::Cancel),
+                Stop::Skipped => return Err(io::Error::other("Cannot replace a file with an incomplete folder")),
+                Stop::Continue => {}
+            }
+            hold(pause, cancel)?;
+            exchange_folder(&folder, dest, old)?;
+            for (path, original) in removals {
+                if original.is_dir() {
+                    require_same_file(&path, &original)?;
+                    fs::remove_dir(&path).map_err(|err| at(&path, err))?;
+                } else {
+                    require_unchanged(&path, &original)?;
+                    fs::remove_file(&path).map_err(|err| at(&path, err))?;
+                }
+            }
+            return Ok(Stop::Continue);
         }
     }
 
@@ -250,7 +281,9 @@ fn one(
         } else {
             std::os::unix::fs::symlink(&link, dest)?;
         }
-        if kind == Kind::Move {
+        if let Some(removals) = remove_after_publish {
+            removals.push((src.to_path_buf(), meta));
+        } else if kind == Kind::Move {
             // The name may now hold something else, and that must not be removed in place of the link.
             require_unchanged(src, &meta)?;
             fs::remove_file(src)?;
@@ -279,9 +312,10 @@ fn one(
                 .map(|e| e.map(|e| e.path()))
                 .collect::<io::Result<_>>()?;
             children.sort();
+            let mut result = Stop::Continue;
             for child in children {
                 let name = child.file_name().unwrap_or_default();
-                if let Stop::Cancel = one(
+                match one(
                     &child,
                     &dest.join(name),
                     kind,
@@ -293,11 +327,14 @@ fn one(
                     progress,
                     conflict,
                     false,
+                    remove_after_publish.as_deref_mut(),
                 )? {
-                    return Ok(Stop::Cancel);
+                    Stop::Cancel => return Ok(Stop::Cancel),
+                    Stop::Skipped => result = Stop::Skipped,
+                    Stop::Continue => {}
                 }
             }
-            Ok(Stop::Continue)
+            Ok(result)
         })();
         if !merge {
             // Set last, so a read-only folder can still take its children and they do not bump its time.
@@ -306,13 +343,19 @@ fn one(
                 let _ = File::open(dest).and_then(|dir| dir.set_modified(time));
             }
         }
-        if !matches!(copied?, Stop::Continue) {
-            return Ok(Stop::Cancel);
+        let result = copied?;
+        if matches!(result, Stop::Cancel) {
+            return Ok(result);
         }
-        if kind == Kind::Move {
-            let _ = fs::remove_dir(src);
+        if matches!(result, Stop::Continue) {
+            if let Some(removals) = remove_after_publish {
+                removals.push((src.to_path_buf(), meta));
+            } else if kind == Kind::Move {
+                require_same_file(src, &meta)?;
+                fs::remove_dir(src).map_err(|err| at(src, err))?;
+            }
         }
-        return bump(done, total, src, progress);
+        return bump(done, total, src, progress).map(|_| result);
     }
 
     if kind == Kind::Move {
@@ -325,7 +368,7 @@ fn one(
     }
     // Pipes, sockets and devices cannot be copied as data. Opening a pipe would block.
     if !meta.is_file() {
-        return bump(done, total, src, progress);
+        return bump(done, total, src, progress).map(|_| Stop::Skipped);
     }
     ready_parent(dest, make_parent)?;
     let copied = copy_file(src, &target, cancel, pause, |n| {
@@ -337,7 +380,9 @@ fn one(
         });
         let _ = n;
     })?;
-    if kind == Kind::Move {
+    if let Some(removals) = remove_after_publish {
+        removals.push((src.to_path_buf(), copied));
+    } else if kind == Kind::Move {
         require_unchanged(src, &copied)?;
         fs::remove_file(src)?;
     }
@@ -544,13 +589,15 @@ fn claim(dest: &Path) -> io::Result<Claim> {
 }
 
 fn hold(pause: &AtomicBool, cancel: &AtomicBool) -> io::Result<()> {
-    while pause.load(Ordering::Relaxed) {
+    loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
+        if !pause.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
 }
 
 // Some(offset) means paused there. Both offsets move together, so one number resumes both files.
@@ -680,16 +727,27 @@ pub fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Moves `src` to `dest` only when `dest` does not exist. An existing file, link or folder is left as it was.
-pub fn rename_noreplace(src: &Path, dest: &Path) -> io::Result<()> {
+fn rename_with_flags(src: &Path, dest: &Path, flags: libc::c_uint) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let c_src = std::ffi::CString::new(src.as_os_str().as_bytes())?;
     let c_dest = std::ffi::CString::new(dest.as_os_str().as_bytes())?;
-    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, c_src.as_ptr(), libc::AT_FDCWD, c_dest.as_ptr(), libc::RENAME_NOREPLACE) };
-    if rc == 0 {
+    let rc = unsafe { libc::renameat2(libc::AT_FDCWD, c_src.as_ptr(), libc::AT_FDCWD, c_dest.as_ptr(), flags) };
+    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+// Ordinary rename cannot replace a file with a directory. Never unlink the file first.
+fn exchange_folder(folder: &Path, dest: &Path, old: &fs::Metadata) -> io::Result<()> {
+    require_unchanged(dest, old)?;
+    rename_with_flags(folder, dest, libc::RENAME_EXCHANGE)?;
+    require_same_file(folder, old)?;
+    fs::remove_file(folder).map_err(|err| at(folder, err))
+}
+
+/// Moves `src` to `dest` only when `dest` does not exist. An existing file, link or folder is left as it was.
+pub fn rename_noreplace(src: &Path, dest: &Path) -> io::Result<()> {
+    let Err(err) = rename_with_flags(src, dest, libc::RENAME_NOREPLACE) else {
         return Ok(());
-    }
-    let err = io::Error::last_os_error();
+    };
     if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
         return Err(err);
     }
@@ -739,6 +797,127 @@ mod safety_tests {
     }
 
     #[test]
+    fn replacing_a_file_with_a_folder_requires_its_own_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        fs::write(root.join("folder/note"), b"new").unwrap();
+        for name in ["a", "b", "target"] {
+            fs::write(root.join(name), b"original").unwrap();
+        }
+        let items = [(root.join("a"), root.join("b")), (root.join("folder"), root.join("target"))];
+        let off = AtomicBool::new(false);
+        let mut asked = Vec::new();
+        transfer(&items, Kind::Copy, &off, &off, &mut |_| {}, &mut |src, _| {
+            asked.push(src.to_owned());
+            if src.is_dir() { Choice::Skip } else { Choice::OverwriteAll }
+        }).unwrap();
+        assert_eq!(asked, [root.join("a"), root.join("folder")]);
+        assert_eq!(fs::read(root.join("target")).unwrap(), b"original");
+        copy(&root.join("folder"), &root.join("target"), &mut |_| {}).unwrap();
+        assert_eq!(fs::read(root.join("target/note")).unwrap(), b"new");
+        assert!(root.join("folder/note").exists());
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_folder_replacement_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a"), b"first").unwrap();
+        fs::write(src.join("b"), b"second").unwrap();
+        fs::write(&dest, b"original").unwrap();
+        let cancel = AtomicBool::new(false);
+        let report = transfer(&[(src.clone(), dest.clone())], Kind::Copy, &cancel, &AtomicBool::new(false),
+            &mut |p| { if p.done == p.total && p.total > 0 { cancel.store(true, Ordering::Relaxed); } },
+            &mut |_, _| Choice::Overwrite).unwrap();
+        assert!(report.cancelled);
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        let result = copy(&src, &dest, &mut |p| {
+            if p.done == 1 && p.current == src.join("a") {
+                fs::remove_file(src.join("b")).unwrap();
+            }
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn moving_a_folder_over_a_file_checks_the_answered_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("note"), b"new").unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let off = AtomicBool::new(false);
+        let items = [(src.clone(), dest.clone())];
+        let result = transfer(&items, Kind::Move, &off, &off, &mut |_| {}, &mut |_, dst| {
+            fs::write(dst, b"changed while waiting").unwrap();
+            Choice::Overwrite
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"changed while waiting");
+        assert!(src.join("note").exists());
+        transfer(&items, Kind::Move, &off, &off, &mut |_| {}, &mut |_, _| Choice::Overwrite).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(dest.join("note")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn cross_device_folder_replacement_defers_source_removal() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let out = match tempfile::tempdir_in("/dev/shm") {
+            Ok(out) if out.path().metadata().unwrap().dev() != dir.path().metadata().unwrap().dev() => out,
+            _ => return,
+        };
+        let src = dir.path().join("src");
+        let dest = out.path().join("dest");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("sub/a"), b"new").unwrap();
+        std::os::unix::fs::symlink("sub/a", src.join("link")).unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let off = AtomicBool::new(false);
+        let items = [(src.clone(), dest.clone())];
+        let result = transfer(&items, Kind::Move, &off, &off, &mut |p| {
+            if p.current == src && p.done > 0 {
+                fs::write(&dest, b"updated").unwrap();
+            }
+        }, &mut |_, _| Choice::Overwrite);
+        assert!(result.is_err());
+        assert_eq!(fs::read(src.join("link")).unwrap(), b"new");
+        assert_eq!(fs::read(&dest).unwrap(), b"updated");
+        transfer(&items, Kind::Move, &off, &off, &mut |_| {}, &mut |_, _| Choice::Overwrite).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(dest.join("link")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_move_leaves_skipped_files_but_reports_unexpected_cleanup_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dest = dir.path().join("dest");
+        for folder in [&src, &dest] {
+            fs::create_dir_all(folder.join("sub")).unwrap();
+            fs::write(folder.join("sub/note"), b"note").unwrap();
+        }
+        let off = AtomicBool::new(false);
+        let items = [(src.clone(), dest.clone())];
+        transfer(&items, Kind::Move, &off, &off, &mut |_| {}, &mut |_, _| Choice::Skip).unwrap();
+        assert!(src.join("sub/note").exists());
+        let result = transfer(&items, Kind::Move, &off, &off, &mut |p| {
+            if p.done == 1 {
+                fs::write(src.join("sub/late"), b"keep").unwrap();
+            }
+        }, &mut |_, _| Choice::Overwrite);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::DirectoryNotEmpty);
+        assert_eq!(fs::read(src.join("sub/late")).unwrap(), b"keep");
+    }
+
+    #[test]
     fn own_partial_survives_metadata_touches_but_not_replacement() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -748,8 +927,8 @@ mod safety_tests {
         std::thread::sleep(Duration::from_millis(20));
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o640)).unwrap();
         assert!(require_same_file(&partial, &before).is_ok());
-        fs::remove_file(&partial).unwrap();
-        fs::write(dir.path().join("keep"), b"").unwrap();
+        // Keep the old inode allocated so the replacement cannot reuse its number.
+        fs::rename(&partial, dir.path().join("keep")).unwrap();
         fs::write(&partial, b"other").unwrap();
         assert!(require_same_file(&partial, &before).is_err());
     }
@@ -1709,6 +1888,7 @@ mod shred_tests {
             &mut |_| {},
             &mut |_, _| Choice::Overwrite,
             false,
+            None,
         );
         assert!(err.is_err());
         assert!(!dir.join("gone").exists());
