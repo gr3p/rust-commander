@@ -39,6 +39,10 @@ pub fn create(
             Err(Fail::Cancelled) => return Ok(Report { cancelled: true, files: index as u64 }),
             Err(err) => return Err(err),
         };
+        // A leading semicolon starts a comment, even after whitespace.
+        if rel.trim_start().starts_with(';') {
+            out.push_str("./");
+        }
         out.push_str(&format!("{rel} {crc:08X}\n"));
     }
     crate::ops::write_atomic(dest, out.as_bytes())?;
@@ -72,15 +76,24 @@ impl<'a> Hashing<'a> {
 pub fn verify(sfv: &Path, cancel: &AtomicBool, progress: &mut dyn FnMut(&Progress)) -> Result<Report, Fail> {
     let root = sfv.parent().unwrap_or(Path::new("."));
     let text = fs::read_to_string(sfv)?;
-    let rows: Vec<_> = text.lines().filter_map(parse_line).collect();
-    if rows.is_empty() {
+    let mut rows = Vec::new();
+    let mut issues = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        match parse_line(line) {
+            Some(row) => rows.push(row),
+            None => issues.push(format!("bad line  {line}")),
+        }
+    }
+    if rows.is_empty() && issues.is_empty() {
         return Err(Fail::Message("Nothing to check".into()));
     }
     let total = rows.len() as u64;
     let mut ok = 0u64;
-    let mut failed = 0u64;
+    let mut failed = issues.len() as u64;
     let mut missing = 0u64;
-    let mut issues = Vec::new();
     for (index, (name, crc)) in rows.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Report { cancelled: true, files: ok });
@@ -248,10 +261,6 @@ fn hash_file(path: &Path, cancel: &AtomicBool, on_read: &mut dyn FnMut(u64)) -> 
 }
 
 fn parse_line(line: &str) -> Option<(String, u32)> {
-    let line = line.trim();
-    if line.is_empty() || line.starts_with(';') {
-        return None;
-    }
     let (name, crc) = line.rsplit_once(char::is_whitespace)?;
     let name = name.trim();
     if name.is_empty() || crc.len() != 8 || !crc.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -362,10 +371,36 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_row_fails_even_when_the_other_files_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("files.sfv");
+        fs::write(dir.path().join("a"), b"abc").unwrap();
+        fs::write(&dest, " ; comment\r\n\r\na 352441C2\r\nb 1234567\r\n").unwrap();
+        let err = verify(&dest, &AtomicBool::new(false), &mut |_| {}).unwrap_err().to_string();
+        assert_eq!(err, "OK 1, failed 1, missing 0\nbad line  b 1234567");
+    }
+
+    #[test]
+    fn a_leading_semicolon_is_not_lost_as_a_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("files.sfv");
+        let sources = [dir.path().join("a"), dir.path().join(";note.txt")];
+        let cancel = AtomicBool::new(false);
+        for path in &sources {
+            fs::write(path, b"original").unwrap();
+        }
+        create(dir.path(), &sources, &dest, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(verify(&dest, &cancel, &mut |_| {}).unwrap().files, 2);
+        fs::write(&sources[1], b"changed").unwrap();
+        let err = verify(&dest, &cancel, &mut |_| {}).unwrap_err().to_string();
+        assert!(err.contains("CRC mismatch  ./;note.txt"), "{err}");
+    }
+
+    #[test]
     fn file_without_checksum_lines_is_not_ok() {
         let dir = tmp("empty");
         let dest = dir.join("a.sfv");
-        fs::write(&dest, "; only a comment\nnot a checksum line\n").unwrap();
+        fs::write(&dest, "; only a comment\n\n").unwrap();
         let err = verify(&dest, &AtomicBool::new(false), &mut |_| {}).unwrap_err().to_string();
         assert_eq!(err, "Nothing to check");
         let _ = fs::remove_dir_all(&dir);
