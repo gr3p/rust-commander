@@ -748,6 +748,21 @@ mod tests {
     }
 
     #[test]
+    fn back_returns_to_the_folder_before() {
+        let mut state = AppState::new("/left".into(), "/right".into());
+        state.tab_mut(PaneId::Left).entries = vec![Entry::dotdot(), dir("sub")];
+        state.set_cursor(1);
+        let (_, path, token) = state.enter().unwrap();
+        assert_eq!(path, PathBuf::from("/left/sub"));
+        assert!(state.apply_listing(PaneId::Left, 0, token, vec![Entry::dotdot(), file("a.txt")]));
+        let (prev, token) = state.go_back(PaneId::Left).unwrap();
+        assert_eq!(prev, PathBuf::from("/left"));
+        assert!(state.apply_listing(PaneId::Left, 0, token, vec![Entry::dotdot(), dir("sub")]));
+        assert_eq!(state.tab(PaneId::Left).path, PathBuf::from("/left"));
+        assert!(state.go_back(PaneId::Left).is_none());
+    }
+
+    #[test]
     fn filtered_marks_fall_back_to_the_cursor_but_not_the_parent() {
         let mut state = AppState::new("/left".into(), "/right".into());
         let id = PaneId::Left;

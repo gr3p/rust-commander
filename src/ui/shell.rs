@@ -396,6 +396,16 @@ pub fn build(window: &gtk::Window, sender: &relm4::Sender<super::msg::Msg>, icon
         gesture.set_state(gtk::EventSequenceState::Denied);
     });
     window.add_controller(menu_click);
+    // Button 8 is the back button on a mouse, the same one a browser uses.
+    let back_click = gtk::GestureClick::new();
+    back_click.set_button(8);
+    back_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let tx_back = sender.clone();
+    back_click.connect_pressed(move |gesture, _, _, _| {
+        tx_back.emit(super::msg::Msg::MouseBack);
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+    });
+    window.add_controller(back_click);
     window.connect_is_active_notify(|window| {
         if !window.is_active() {
             close_file_menu();

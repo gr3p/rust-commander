@@ -575,6 +575,11 @@ fn cursor_text_follows_theme_until_overridden() -> Result<(), String> {
     if !marked.contains(&palette.mark) || !own_mark.contains("#ff8800") || own_mark.contains(&palette.mark) {
         return Err(format!("mark color {marked} {own_mark}"));
     }
+    let archives = theme::archive_text(&palette, "");
+    let own_archive = theme::archive_text(&palette, "#ccaa00");
+    if !archives.contains(&palette.yellow) || !archives.contains(".archive") || !own_archive.contains("#ccaa00") {
+        return Err(format!("archive color {archives} {own_archive}"));
+    }
     let cfg = config::Config { cursor_color: "#112233".into(), ..config::Config::default() };
     eq(cfg.color_overrides(), vec!["cursor color"], "overrides")?;
     let framed = theme::cursor_bar(&palette, "#112233", 70, "#ffffff", true);
@@ -596,7 +601,9 @@ fn cursor_text_follows_theme_until_overridden() -> Result<(), String> {
     let bad_blink = theme::blink(&palette, "red");
     eq(bad_blink.contains("red"), false, "invalid blink color ignored")?;
     let blink_cfg = config::Config { blink_color: "#ff00aa".into(), ..config::Config::default() };
-    eq(blink_cfg.color_overrides(), vec!["blink color"], "blink override")
+    eq(blink_cfg.color_overrides(), vec!["blink color"], "blink override")?;
+    let archive_cfg = config::Config { archive_color: "#ccaa00".into(), ..config::Config::default() };
+    eq(archive_cfg.color_overrides(), vec!["archive color"], "archive override")
 }
 
 fn list_background_color_and_image() -> Result<(), String> {

@@ -247,6 +247,7 @@ struct SettingsUi {
     cursor_text_color: (gtk::ColorDialogButton, gtk::Button),
     cursor_frame: gtk::Label,
     mark_color: (gtk::ColorDialogButton, gtk::Button),
+    archive_color: (gtk::ColorDialogButton, gtk::Button),
     blink_color: (gtk::ColorDialogButton, gtk::Button),
     image: gtk::Label,
     clear: gtk::Button,
@@ -292,6 +293,8 @@ pub struct App {
     queued: Option<Queued>,
     // What the open Pack dialog lists. The marks may differ, as with Pack on one row from the row menu.
     pack_sources: Vec<PathBuf>,
+    // Folder the pack started from. The other pane may take focus while the dialog is open.
+    pack_from: PathBuf,
     queue: Option<queue::QueueUi>,
     lister: Option<ListerUi>,
     lister_wait: bool,
@@ -517,6 +520,7 @@ impl SimpleComponent for App {
             pending: None,
             queued: None,
             pack_sources: Vec::new(),
+            pack_from: PathBuf::new(),
             queue: None,
             lister: None,
             lister_gen: 0,
@@ -844,7 +848,9 @@ impl App {
             Msg::CursorColor(color) => self.set_cursor_color(color),
             Msg::CursorTextColor(color) => self.set_cursor_text_color(color),
             Msg::MarkColor(color) => self.set_mark_color(color),
+            Msg::ArchiveColor(color) => self.set_archive_color(color),
             Msg::BlinkColor(color) => self.set_blink_color(color),
+            Msg::MouseBack => self.history(true, sender),
             Msg::BlinkSpeed(speed) => self.set_blink_speed(speed),
             Msg::BlinkCount(count) => self.set_blink_count(count),
             Msg::CursorAlpha(alpha) => self.set_cursor_alpha(alpha),
@@ -1240,6 +1246,7 @@ impl App {
                 self.paint_mark(self.state.active, index);
                 self.focus_list();
             }
+            Key::Back => self.history(true, sender),
             Key::BackSpace => self.go_up(sender),
             Key::Return => self.activate_cursor(sender),
             Key::Left | Key::KP_Left if self.thumbs_shown() => self.move_list(-1),
@@ -1788,6 +1795,10 @@ impl App {
     }
 
     fn history(&mut self, back: bool, sender: &ComponentSender<Self>) {
+        if back && self.inside_archive() {
+            self.climb_or_leave(sender);
+            return;
+        }
         let id = self.state.active;
         let step = if back {
             self.state.go_back(id)
@@ -2360,6 +2371,7 @@ impl App {
         }
         self.status = previous_status;
         // Typed paths are answered by a thread. Only the newest answer counts, and Tab yields to further typing.
+        self.shell.panes[0].path.set_text("sub");
         let older = self.wait_path(0, &left, "sub");
         let newer = self.wait_path(0, &left, "sub");
         let before = self.state.tab(PaneId::Left).token;
@@ -2467,6 +2479,11 @@ impl App {
         {
             errors.push("navigate".into());
         }
+        self.history(true, sender);
+        self.reload_pane(PaneId::Left);
+        if self.state.tab(PaneId::Left).path != left {
+            errors.push("mouse back history".into());
+        }
         self.state.navigate(PaneId::Left, left.clone(), true);
         self.reload_pane(PaneId::Left);
         self.state
@@ -2523,6 +2540,47 @@ impl App {
             errors.push("pack failed".into());
         }
         let _ = std::fs::remove_file(&packed);
+        // Both panes in the same folder: pack and unpack still run.
+        self.state.navigate(PaneId::Right, left.clone(), true);
+        self.reload_pane(PaneId::Right);
+        self.state.active = PaneId::Left;
+        self.state.tab_mut(PaneId::Left).marked.clear();
+        if !self.point_at(PaneId::Left, "note.txt") {
+            errors.push("missing note for same-path pack".into());
+        }
+        if Path::new(&self.pack_suggestion(false)).parent() != Some(left.as_path())
+            || Path::new(&self.archive_dest(&[left.join("note.txt")], true)).parent() != Some(left.as_path())
+        {
+            errors.push("same-path pack destination".into());
+        }
+        let here_zip = left.join("same-path.zip");
+        self.confirm_pack(
+            here_zip.clone(),
+            rust_commander::pack::Options { level: 1, password: None, volume: None },
+            sender,
+        );
+        if !self.wait_job(sender) || !here_zip.is_file() {
+            errors.push("same-path pack failed".into());
+        }
+        self.reload_pane(PaneId::Left);
+        self.reload_pane(PaneId::Right);
+        if !self.point_at(PaneId::Left, "same-path.zip") {
+            errors.push("missing same-path zip".into());
+        }
+        let _ = std::fs::remove_file(left.join("note.txt"));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        if rust_commander::archive::extract(&here_zip, &left, None, None, &cancel, &mut |_| {}, &mut |_, _| rust_commander::ops::Choice::Overwrite).is_err()
+            || !left.join("note.txt").is_file()
+        {
+            errors.push("same-path unpack failed".into());
+        }
+        let _ = std::fs::remove_file(&here_zip);
+        self.state.navigate(PaneId::Right, right.clone(), true);
+        self.reload_pane(PaneId::Right);
+        self.state.active = PaneId::Left;
+        self.reload_pane(PaneId::Left);
+        self.state.tab_mut(PaneId::Left).marked.insert(left.join("note.txt"));
+        self.state.tab_mut(PaneId::Left).marked.insert(left.join("sub"));
         self.on_fkey(5, false, sender);
         self.on_submit(&right.display().to_string(), sender);
         if !self.wait_job(sender)

@@ -153,8 +153,7 @@ fn watch_menu(item: &relm4::gtk::ListItem, pane: usize, sender: &relm4::Sender<c
         let file = !parent && !obj.is_dir();
         let archive = file && rust_commander::archive::is_testable(Path::new(&name));
         let image = file && rust_commander::imageview::is_image(&name);
-        // A song, or a marked row: the marks may hold songs, and the player items act on them.
-        let music = file && (rust_commander::audio::can_play(&name) || obj.marked());
+        let music = file && rust_commander::listing::is_audio(&obj.entry_name());
         let items = rust_commander::commands::row_menu(parent, dir, archive, image, music);
         let tx = tx.clone();
         // A thumbnail opens it at the pointer: the cell is tall, and a menu under or over all of it may not fit.
@@ -270,6 +269,7 @@ fn column(
             let handler = obj.connect_marked_notify(move |obj| apply_marked(&label, obj.marked()));
             unsafe { item.set_data("mark-watch", MarkWatch { obj: obj.downgrade(), handler }) };
         }
+        apply_archive(&label, !obj.is_dir() && listing::is_archive(&obj.entry_name()));
     });
     if marked || id == "size" {
         let key = if marked { "mark-watch" } else { "size-watch" };
@@ -648,6 +648,14 @@ fn apply_marked(label: &relm4::gtk::Label, on: bool) {
     }
 }
 
+fn apply_archive(label: &relm4::gtk::Label, on: bool) {
+    if on {
+        label.add_css_class("archive");
+    } else {
+        label.remove_css_class("archive");
+    }
+}
+
 fn paint_file_icon(item: &relm4::gtk::ListItem, obj: &EntryObject) {
     let Some(row) = item.child().and_then(|child| child.downcast::<relm4::gtk::Box>().ok()) else { return };
     let Some(folder) = row.first_child().and_then(|arrow| arrow.next_sibling()) else { return };
@@ -774,6 +782,7 @@ pub fn thumb_factory(pane: usize, sender: &relm4::Sender<crate::ui::msg::Msg>) -
         cell.label.set_label(if up && name == "↑ [..]" { "[..]" } else { &name });
         paint_icon(&cell.folder, &cell.glyph, &cell.icon, &obj.big_icon(), obj.is_dir());
         apply_marked(&cell.label, obj.marked());
+        apply_archive(&cell.label, !obj.is_dir() && listing::is_archive(&obj.entry_name()));
         let label = cell.label.clone();
         let handler = obj.connect_marked_notify(move |obj| apply_marked(&label, obj.marked()));
         unsafe { item.set_data("mark-watch", MarkWatch { obj: obj.downgrade(), handler }) };

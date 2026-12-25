@@ -2407,6 +2407,10 @@ mod tests {
         assert!(!report.cancelled);
         assert_eq!(fs::read_to_string(dest.join("ok.txt")).unwrap(), "hello");
         assert_eq!(fs::read_to_string(dest.join("sub/note.txt")).unwrap(), "nested");
+        // Unpacking into the folder that already holds the archive is allowed.
+        extract(&archive, &dir, None, None, &cancel, &mut |_| {}, &mut no_conflict).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("ok.txt")).unwrap(), "hello");
+        assert!(archive.is_file());
         assert!(!dir.join("evil.txt").exists());
         assert!(!Path::new("/tmp/rust-commander-abs.txt").exists());
         assert!(!dest.join("link").exists());

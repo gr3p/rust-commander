@@ -588,6 +588,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let opts = Options { volume: None, level: 5, password: None };
         pack(Format::Zip, None, &[dir.join("a.txt"), dir.join("sub"), script], &dir, &dest, &opts, &cancel, &mut |_| {}).unwrap();
+        assert!(dest.is_file());
         let out = dir.join("unpacked");
         fs::create_dir(&out).unwrap();
         archive::extract(&dest, &out, None, None, &cancel, &mut |_| {}, &mut |_, _| crate::ops::Choice::Cancel).unwrap();

@@ -630,6 +630,7 @@ impl App {
         use rust_commander::pack::{self, Format, Options};
         self.close_dialog();
         self.pack_sources = sources.to_vec();
+        self.pack_from = self.state.tab(self.state.active).path.clone();
         let win = gtk::Window::new();
         win.set_title(Some("Pack"));
         win.set_modal(true);
@@ -811,6 +812,9 @@ impl App {
             self.status = "Use a .zip, .7z or .rar name".into();
             return;
         }
+        if self.pack_from.as_os_str().is_empty() {
+            self.pack_from = self.state.tab(self.state.active).path.clone();
+        }
         self.check_target(Queued::Pack(dest, opts), sender);
     }
 
@@ -821,7 +825,11 @@ impl App {
         self.read_gen = self.read_gen.wrapping_add(1);
         let generation = self.read_gen;
         let pane = self.state.active;
-        let from = self.state.tab(pane).path.clone();
+        let from = if matches!(queued, Queued::Pack(..)) {
+            self.pack_from.clone()
+        } else {
+            self.state.tab(pane).path.clone()
+        };
         self.target_wait = Some(super::TargetWait { generation, queued, pane, from, dialog: self.dialog.clone() });
         self.paint_wait();
         self.background(sender, move || Msg::TargetChecked(generation, dest.exists()));
@@ -831,7 +839,13 @@ impl App {
     pub(in crate::ui::app) fn target_checked(&mut self, generation: u64, taken: bool, sender: &ComponentSender<Self>) {
         let Some(wait) = self.target_wait.take_if(|wait| wait.generation == generation) else { return };
         self.paint_wait();
-        if self.state.active != wait.pane || self.state.tab(wait.pane).path != wait.from {
+        // Focus may move to the other pane. The pack still belongs to the folder it started in.
+        let here = if matches!(wait.queued, Queued::Pack(..)) {
+            self.pack_from.clone()
+        } else {
+            self.state.tab(wait.pane).path.clone()
+        };
+        if here != wait.from {
             return;
         }
         if self.dialog.as_ref().is_some_and(|win| win.is_visible() && Some(win) != wait.dialog.as_ref()) {
@@ -875,7 +889,7 @@ impl App {
             }
         };
         let sources = self.pack_sources.clone();
-        let cwd = self.state.tab(self.state.active).path.clone();
+        let cwd = self.pack_from.clone();
         let Some(pipes) = self.open_job(Work::Pack) else { return };
         self.status = "Compressing...".into();
         rust_commander::log::info(&format!("pack {}", dest.display()));

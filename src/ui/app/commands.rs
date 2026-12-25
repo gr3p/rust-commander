@@ -319,17 +319,29 @@ impl App {
             }
             RowAct::Move => self.move_one(sender),
             RowAct::Rename => self.on_fkey(6, true, sender),
-            RowAct::Pack => self.pack_one(row_only, sender),
+            RowAct::Pack => self.pack_one(row_only, false, sender),
+            RowAct::PackHere => self.pack_one(row_only, true, sender),
             RowAct::Unpack => self.begin_unpack(true, sender),
             RowAct::Trash => self.trash_one(sender),
             RowAct::CopyPath => self.copy_cursor_path(),
             RowAct::CopyName => self.copy_cursor_name(),
             RowAct::Properties => self.show_properties(sender),
-            RowAct::PlayerSend => self.audio_send(row_only, sender),
-            RowAct::PlayerAdd => self.audio_add(row_only, sender),
+            RowAct::PlayerSend | RowAct::PlayerAdd => {
+                let song = self.cursor_path().is_some_and(|path| {
+                    path.file_name().and_then(|name| name.to_str()).is_some_and(rust_commander::listing::is_audio)
+                });
+                if !song {
+                    return;
+                }
+                if act == RowAct::PlayerSend {
+                    self.audio_send(row_only, sender);
+                } else {
+                    self.audio_add(row_only, sender);
+                }
+            }
         }
         // The menu popover moves focus to the other pane as it closes.
-        if matches!(act, RowAct::Copy | RowAct::CopyPath | RowAct::CopyName) {
+        if matches!(act, RowAct::Copy | RowAct::CopyPath | RowAct::CopyName | RowAct::Pack | RowAct::PackHere) {
             self.keep_pane();
         }
     }
@@ -388,7 +400,7 @@ impl App {
         self.ask_text(&title, &dest, sender.input_sender().clone());
     }
 
-    fn pack_one(&mut self, row_only: bool, sender: &ComponentSender<Self>) {
+    fn pack_one(&mut self, row_only: bool, here: bool, sender: &ComponentSender<Self>) {
         if self.hold_archive() {
             return;
         }
@@ -402,7 +414,7 @@ impl App {
         }
         let marked = self.state.selected_paths(self.state.active);
         let sources = if row_only || marked.len() < 2 { vec![path] } else { marked };
-        let dest = self.archive_dest(&sources, false);
+        let dest = self.archive_dest(&sources, here);
         self.ask_pack(&sources, &dest, sender.input_sender().clone());
     }
 

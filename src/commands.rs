@@ -807,6 +807,7 @@ pub enum RowAct {
     Move,
     Rename,
     Pack,
+    PackHere,
     Unpack,
     Trash,
     CopyPath,
@@ -829,8 +830,7 @@ fn row_item(act: RowAct, keys: &'static str, label: &'static str, group: u8) -> 
     RowItem { act, keys, label, group }
 }
 
-/// `parent` is the `..` row. A directory is not an archive and not an image. `music` is a song, or a marked
-/// row whose marks may hold songs, which brings the two player items.
+/// `parent` is the `..` row. A directory is not an archive and not an image. `music` is a song.
 pub fn paste_row() -> RowItem {
     row_item(RowAct::Paste, "Ctrl+V", "Paste", 1)
 }
@@ -855,6 +855,7 @@ pub fn row_menu(parent: bool, dir: bool, archive: bool, image: bool, music: bool
     rows.push(paste_row());
     rows.push(row_item(RowAct::Rename, "Shift+F6", "Rename", 2));
     rows.push(row_item(RowAct::Pack, "Alt+P", "Pack", 2));
+    rows.push(row_item(RowAct::PackHere, "Ctrl+Shift+F5", "Pack here", 2));
     if archive && !dir {
         rows.push(row_item(RowAct::Unpack, "Alt+F9", "Unpack", 2));
     }
@@ -1188,6 +1189,7 @@ mod tests {
                 RowAct::Paste,
                 RowAct::Rename,
                 RowAct::Pack,
+                RowAct::PackHere,
                 RowAct::Trash,
                 RowAct::CopyPath,
                 RowAct::CopyName,
@@ -1197,8 +1199,8 @@ mod tests {
         assert_eq!(rows[0].group, 0);
         assert_eq!(rows[1].group, 1);
         assert_eq!(rows[4].group, 2);
-        assert_eq!(rows[6].group, 3);
-        assert_eq!(rows[7].group, 4);
+        assert_eq!(rows[7].group, 3);
+        assert_eq!(rows[8].group, 4);
         let name = rows.iter().find(|row| row.act == RowAct::CopyName).unwrap();
         assert_eq!(name.label, "Copy name");
         assert_eq!(name.group, rows.iter().find(|row| row.act == RowAct::CopyPath).unwrap().group);
@@ -1209,6 +1211,7 @@ mod tests {
         let rows = row_menu(false, false, false, false, false);
         assert!(acts(&rows).contains(&RowAct::QuickView));
         assert!(acts(&rows).contains(&RowAct::QuickEdit));
+        assert!(acts(&rows).contains(&RowAct::PackHere));
         assert!(!acts(&rows).contains(&RowAct::Unpack));
     }
 
@@ -1241,5 +1244,7 @@ mod tests {
         let rows = row_menu(false, false, true, false, false);
         assert!(acts(&rows).contains(&RowAct::Unpack));
         assert_eq!(rows.iter().find(|row| row.act == RowAct::Unpack).unwrap().keys, "Alt+F9");
+        assert!(acts(&rows).contains(&RowAct::PackHere));
+        assert_eq!(rows.iter().find(|row| row.act == RowAct::PackHere).unwrap().label, "Pack here");
     }
 }

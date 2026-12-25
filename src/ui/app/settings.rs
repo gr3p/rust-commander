@@ -80,7 +80,7 @@ impl App {
         }
         let px = style.font_px;
         let sheet = format!(
-            "window, label, entry, button {{ font-family: monospace, \"JetBrainsMono Nerd Font\", \"JetBrains Mono\", \"Noto Sans CJK SC\"; font-size: {px}px; }}\ntextview, textview text {{ font-family: \"DejaVu Sans Mono\", \"JetBrains Mono\", monospace; font-size: {px}px; }}\n{}{}{}{}{}",
+            "window, label, entry, button {{ font-family: monospace, \"JetBrainsMono Nerd Font\", \"JetBrains Mono\", \"Noto Sans CJK SC\"; font-size: {px}px; }}\ntextview, textview text {{ font-family: \"DejaVu Sans Mono\", \"JetBrains Mono\", monospace; font-size: {px}px; }}\n{}{}{}{}{}{}",
             theme::stylesheet(palette, &style),
             theme::list_background(
                 palette,
@@ -90,6 +90,7 @@ impl App {
                 self.cfg.background_stretch,
             ),
             theme::cursor_bar(palette, &self.cfg.cursor_color, self.cfg.cursor_alpha, &self.cfg.cursor_text_color, self.cfg.cursor_frame),
+            theme::archive_text(palette, &self.cfg.archive_color),
             theme::marked_text(palette, &self.cfg.mark_color),
             theme::blink(palette, &self.cfg.blink_color),
         );
@@ -512,6 +513,7 @@ impl App {
         });
         cursor_frame_row.add_controller(click);
         let (mark_row, mark_color) = color_picker("Mark color (Space)", &palette.mark, &self.cfg.mark_color, Msg::MarkColor, tx.clone());
+        let (archive_row, archive_color) = color_picker("Archive color", &palette.yellow, &self.cfg.archive_color, Msg::ArchiveColor, tx.clone());
         let blink_theme = theme::blink_color(&palette);
         let (blink_row, blink_color) = color_picker("Blink color", &blink_theme, &self.cfg.blink_color, Msg::BlinkColor, tx.clone());
         let blink_speed_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -567,6 +569,7 @@ impl App {
         look.append(&cursor_frame_row);
         look.append(&cursor_text_row);
         look.append(&mark_row);
+        look.append(&archive_row);
         look.append(&blink_row);
         look.append(&blink_speed_row);
         look.append(&blink_count_row);
@@ -635,6 +638,7 @@ impl App {
             cursor_text_color,
             cursor_frame,
             mark_color,
+            archive_color,
             blink_color,
             image,
             clear,
@@ -724,6 +728,7 @@ impl App {
                 tx.emit(Msg::CursorColor(String::new()));
                 tx.emit(Msg::CursorTextColor(String::new()));
                 tx.emit(Msg::MarkColor(String::new()));
+                tx.emit(Msg::ArchiveColor(String::new()));
                 tx.emit(Msg::BlinkColor(String::new()));
             }
         });
@@ -742,6 +747,7 @@ impl App {
             (&ui.cursor_color, &palette.cursor, &self.cfg.cursor_color),
             (&ui.cursor_text_color, &palette.cursor_text, &self.cfg.cursor_text_color),
             (&ui.mark_color, &palette.mark, &self.cfg.mark_color),
+            (&ui.archive_color, &palette.yellow, &self.cfg.archive_color),
         ] {
             paint_color(button, reset, theme_color, custom);
         }
@@ -1004,6 +1010,14 @@ impl App {
             return;
         }
         self.cfg.mark_color = color;
+        self.colors_changed();
+    }
+
+    pub(in crate::ui::app) fn set_archive_color(&mut self, color: String) {
+        if same_color(&self.cfg.archive_color, &self.theme_palette().yellow, &color) {
+            return;
+        }
+        self.cfg.archive_color = color;
         self.colors_changed();
     }
 

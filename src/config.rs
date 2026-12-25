@@ -69,6 +69,8 @@ pub struct Config {
     #[serde(default)]
     pub mark_color: String,
     #[serde(default)]
+    pub archive_color: String,
+    #[serde(default)]
     pub blink_color: String,
     /// How fast a blink pulses. 50 is the original speed.
     #[serde(default = "default_blink_speed")]
@@ -193,6 +195,7 @@ impl Default for Config {
             cursor_color: String::new(),
             cursor_text_color: String::new(),
             mark_color: String::new(),
+            archive_color: String::new(),
             blink_color: String::new(),
             blink_speed: default_blink_speed(),
             blink_count: default_blink_count(),
@@ -222,6 +225,7 @@ impl Config {
             ("cursor color", &self.cursor_color),
             ("cursor text color", &self.cursor_text_color),
             ("mark color", &self.mark_color),
+            ("archive color", &self.archive_color),
             ("blink color", &self.blink_color),
         ]
         .into_iter()
