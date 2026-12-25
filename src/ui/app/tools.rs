@@ -176,27 +176,25 @@ impl App {
 
     pub(in crate::ui::app) fn begin_checksum(&mut self, kind: u8, sender: &ComponentSender<Self>) {
         self.close_dialog();
-        if kind == 0 {
-            self.start_sfv(sender);
-            return;
-        }
         let kind = match kind {
-            1 => Kind::Md5,
-            2 => Kind::Sha1,
-            _ => Kind::Sha256,
+            0 => None,
+            1 => Some(Kind::Md5),
+            2 => Some(Kind::Sha1),
+            _ => Some(Kind::Sha256),
         };
         let sources = self.state.selected_paths(self.state.active);
-        let dest = self.sum_dest(&sources, kind);
-        self.check_target(super::Queued::Sum(dest, kind), sender);
-    }
-
-    pub(in crate::ui::app) fn sum_dest(&self, sources: &[PathBuf], kind: Kind) -> PathBuf {
+        if sources.is_empty() {
+            self.status = "Select files to create a checksum list.".into();
+            return;
+        }
+        let root = self.state.tab(self.state.active).path.clone();
         let stem = if sources.len() == 1 {
             self.stem_of(&sources[0]).unwrap_or("checksum")
         } else {
-            self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("checksum")
+            root.file_name().and_then(|name| name.to_str()).unwrap_or("checksum")
         };
-        self.state.tab(self.state.active).path.join(format!("{stem}.{}", kind.extension()))
+        let dest = root.join(format!("{stem}.{}", kind.map_or("sfv", Kind::extension)));
+        self.check_target(super::Queued::Checksum(super::Checksum { root, sources, dest, kind }), sender);
     }
 
     pub(in crate::ui::app) fn ask_shred(&mut self, sender: &ComponentSender<Self>) {

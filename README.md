@@ -224,6 +224,10 @@ Any job that runs longer than half a second opens a progress window with a Cance
 
 File writes use uniquely named temporary files. Concurrent jobs cannot write the same destination, and a copy or cross-filesystem move stops with an error if it detects that its source or destination changed. On filesystems without atomic no-replace renames (NFS, NTFS-3g and other FUSE mounts), a file is placed with a hard link and a folder replaces a freshly made empty folder, so a newly created destination is still never overwritten. If the filesystem has no hard links either, an error is returned.
 
+Replacing a file with a folder asks separately, even after **Overwrite All**. Choose **Overwrite**, **Skip** (the default) or **Cancel**. The folder must be ready before the file is replaced. If the filesystem cannot swap the two names atomically, the operation stops and keeps the file. A move leaves skipped items in place and reports unexpected errors removing source folders.
+
+Checksum jobs keep the selection and folder they started with, even if you switch panels. SFV verification reports malformed rows as errors. SFV lists use `./` before names starting with `;` so they are not mistaken for comments.
+
 The built-in editor refuses to save a file with multiple hard links or a different owner, or when it cannot create a temporary file beside it. This keeps the original intact instead of falling back to a destructive in-place write. Use a separate copy to edit such a file.
 
 ## Configuration

@@ -13,7 +13,7 @@ use rust_commander::state::PaneId;
 
 use crate::ui::msg::Msg;
 
-use super::{App, Ask, Job, JobOut, PendingUnpack, Phase, Queued, Work, home_dir};
+use super::{App, Ask, Checksum, Conflict, Job, JobOut, PendingUnpack, Phase, Queued, Work, home_dir};
 
 const LONG_JOB_AFTER: Duration = Duration::from_millis(500);
 pub(super) const BUSY: &str = "Another file operation is running. Wait for it to finish or cancel it first.";
@@ -173,8 +173,8 @@ impl App {
                 None => bar.pulse(),
             }
         }
-        if let Some((src, dst)) = conflict {
-            self.ask_conflict(&src, &dst, sender.input_sender().clone());
+        if let Some(conflict) = conflict {
+            self.ask_conflict(conflict, sender.input_sender().clone());
         }
         if let Some(result) = done {
             self.finish_job(result, sender);
@@ -484,7 +484,7 @@ impl App {
                         let _ = pipes.progress_tx.send(progress);
                     },
                     &mut |src, dst| {
-                        if pipes.conflict_tx.send((src.to_path_buf(), dst.to_path_buf())).is_err() {
+                        if pipes.conflict_tx.send(Conflict::File(src.to_path_buf(), dst.to_path_buf())).is_err() {
                             return Choice::Cancel;
                         }
                         pipes.answer_rx.recv().unwrap_or(Choice::Cancel)
@@ -505,7 +505,7 @@ impl App {
                     let _ = pipes.progress_tx.send(progress);
                 },
                 &mut |src, dst| {
-                    if pipes.conflict_tx.send((src.to_path_buf(), dst.to_path_buf())).is_err() {
+                    if pipes.conflict_tx.send(Conflict::File(src.to_path_buf(), dst.to_path_buf())).is_err() {
                         return Choice::Cancel;
                     }
                     pipes.answer_rx.recv().unwrap_or(Choice::Cancel)
@@ -820,22 +820,19 @@ impl App {
 
     // Whether the name is taken is asked on a thread, so a silent network disk cannot hold the window.
     pub(in crate::ui::app) fn check_target(&mut self, queued: Queued, sender: &ComponentSender<Self>) {
-        let (Queued::Pack(dest, _) | Queued::Sfv(dest) | Queued::Sum(dest, _)) = &queued;
-        let dest = dest.clone();
+        let (dest, from) = match &queued {
+            Queued::Pack(dest, _) => (dest.clone(), self.pack_from.clone()),
+            Queued::Checksum(job) => (job.dest.clone(), job.root.clone()),
+        };
         self.read_gen = self.read_gen.wrapping_add(1);
         let generation = self.read_gen;
         let pane = self.state.active;
-        let from = if matches!(queued, Queued::Pack(..)) {
-            self.pack_from.clone()
-        } else {
-            self.state.tab(pane).path.clone()
-        };
         self.target_wait = Some(super::TargetWait { generation, queued, pane, from, dialog: self.dialog.clone() });
         self.paint_wait();
         self.background(sender, move || Msg::TargetChecked(generation, dest.exists()));
     }
 
-    // The job takes its sources and folder from the active pane, so the answer counts only while that is unchanged.
+    // A change of focus is fine; navigation away from the original folder cancels the question.
     pub(in crate::ui::app) fn target_checked(&mut self, generation: u64, taken: bool, sender: &ComponentSender<Self>) {
         let Some(wait) = self.target_wait.take_if(|wait| wait.generation == generation) else { return };
         self.paint_wait();
@@ -853,8 +850,8 @@ impl App {
         }
         let title = match &wait.queued {
             Queued::Pack(..) => "Overwrite archive?",
-            Queued::Sfv(_) => "Overwrite SFV?",
-            Queued::Sum(..) => "Overwrite checksum?",
+            Queued::Checksum(job) if job.kind.is_none() => "Overwrite SFV?",
+            Queued::Checksum(_) => "Overwrite checksum?",
         };
         self.queued = Some(wait.queued);
         if !taken {
@@ -903,35 +900,22 @@ impl App {
         });
     }
 
-    pub(in crate::ui::app) fn start_sfv(&mut self, sender: &ComponentSender<Self>) {
-        let sources = self.state.selected_paths(self.state.active);
-        if sources.is_empty() {
-            self.status = "Select files to create a checksum list.".into();
-            return;
-        }
-        let dest = self.sfv_dest(&sources);
-        self.check_target(Queued::Sfv(dest), sender);
-    }
-
-    pub(in crate::ui::app) fn sfv_dest(&self, sources: &[PathBuf]) -> PathBuf {
-        let stem = if sources.len() == 1 {
-            self.stem_of(&sources[0]).unwrap_or("checksum")
-        } else {
-            self.state.tab(self.state.active).path.file_name().and_then(|name| name.to_str()).unwrap_or("checksum")
+    fn spawn_checksum(&mut self, job: Checksum) {
+        let Checksum { root, sources, dest, kind } = job;
+        let (work, caption) = match kind {
+            None => (Work::Sfv, "Creating SFV"),
+            Some(_) => (Work::Sum, "Creating checksums"),
         };
-        self.state.tab(self.state.active).path.join(format!("{stem}.sfv"))
-    }
-
-    pub(in crate::ui::app) fn spawn_sfv_create(&mut self, dest: PathBuf, sender: &ComponentSender<Self>) {
-        let root = self.state.tab(self.state.active).path.clone();
-        let sources = self.state.selected_paths(self.state.active);
-        let Some(pipes) = self.open_job(Work::Sfv) else { return };
-        self.name_job("Creating SFV");
-        let _ = sender;
+        let Some(pipes) = self.open_job(work) else { return };
+        self.name_job(caption);
         spawn_worker(move || {
-            let result = rust_commander::sfv::create(&root, &sources, &dest, &pipes.cancel, &mut |progress| {
+            let mut report = |progress: &ops::Progress| {
                 let _ = pipes.progress_tx.send(progress.clone());
-            });
+            };
+            let result = match kind {
+                None => rust_commander::sfv::create(&root, &sources, &dest, &pipes.cancel, &mut report),
+                Some(kind) => rust_commander::sum::create(kind, &root, &sources, &dest, &pipes.cancel, &mut report),
+            };
             let _ = pipes.done_tx.send(result.map_err(|err| err.to_string()));
         });
     }
@@ -964,20 +948,6 @@ impl App {
                     let _ = pipes.progress_tx.send(progress.clone());
                 })
             };
-            let _ = pipes.done_tx.send(result.map_err(|err| err.to_string()));
-        });
-    }
-
-    pub(in crate::ui::app) fn spawn_sum(&mut self, dest: PathBuf, kind: rust_commander::sum::Kind, sender: &ComponentSender<Self>) {
-        let root = self.state.tab(self.state.active).path.clone();
-        let sources = self.state.selected_paths(self.state.active);
-        let Some(pipes) = self.open_job(Work::Sum) else { return };
-        self.name_job("Creating checksums");
-        let _ = sender;
-        spawn_worker(move || {
-            let result = rust_commander::sum::create(kind, &root, &sources, &dest, &pipes.cancel, &mut |progress| {
-                let _ = pipes.progress_tx.send(progress.clone());
-            });
             let _ = pipes.done_tx.send(result.map_err(|err| err.to_string()));
         });
     }
@@ -1164,8 +1134,7 @@ impl App {
     pub(in crate::ui::app) fn confirm_overwrite(&mut self, sender: &ComponentSender<Self>) {
         match self.queued.take() {
             Some(Queued::Pack(dest, opts)) => self.spawn_pack(dest, opts, sender),
-            Some(Queued::Sfv(dest)) => self.spawn_sfv_create(dest, sender),
-            Some(Queued::Sum(dest, kind)) => self.spawn_sum(dest, kind, sender),
+            Some(Queued::Checksum(job)) => self.spawn_checksum(job),
             None => {}
         }
     }
@@ -1379,9 +1348,9 @@ impl App {
         self.dialog = Some(win);
     }
 
-    pub(in crate::ui::app) fn ask_conflict(&mut self, src: &Path, dst: &Path, tx: relm4::Sender<Msg>) {
+    fn ask_conflict(&mut self, conflict: Conflict, tx: relm4::Sender<Msg>) {
         self.close_dialog();
-        let win = conflict_window(src, dst, &self.shell.window, move |choice| tx.emit(Msg::Conflict(choice)));
+        let win = conflict_window(conflict, &self.shell.window, move |choice| tx.emit(Msg::Conflict(choice)));
         win.present();
         self.dialog = Some(win);
     }
@@ -1646,7 +1615,12 @@ pub(in crate::ui::app) fn run_transfer(
                 let _ = progress_tx.send(p.clone());
             },
             &mut |src, dst| {
-                if conflict_tx.send((src.to_path_buf(), dst.to_path_buf())).is_err() {
+                let conflict = if src.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                    Conflict::Folder(src.to_path_buf(), dst.to_path_buf())
+                } else {
+                    Conflict::File(src.to_path_buf(), dst.to_path_buf())
+                };
+                if conflict_tx.send(conflict).is_err() {
                     return Choice::Cancel;
                 }
                 answer_rx.recv().unwrap_or(Choice::Cancel)
@@ -1662,8 +1636,7 @@ fn spawn_worker(work: impl FnOnce() + Send + 'static) {
 }
 
 pub(in crate::ui::app) fn conflict_window(
-    src: &Path,
-    dst: &Path,
+    conflict: Conflict,
     parent: &gtk::Window,
     answer: impl Fn(Choice) + Clone + 'static,
 ) -> gtk::Window {
@@ -1673,7 +1646,12 @@ pub(in crate::ui::app) fn conflict_window(
     win.set_transient_for(Some(parent));
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
     column.set_margin_all(12);
-    let label = gtk::Label::new(Some(&format!("{}\nalready exists as\n{}", src.display(), dst.display())));
+    let folder = matches!(conflict, Conflict::Folder(..));
+    let message = match conflict {
+        Conflict::Folder(src, dst) => format!("Replace the existing file\n{}\nwith the folder\n{}?", dst.display(), src.display()),
+        Conflict::File(src, dst) => format!("{}\nalready exists as\n{}", src.display(), dst.display()),
+    };
+    let label = gtk::Label::new(Some(&message));
     label.set_wrap(true);
     column.append(&label);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1686,6 +1664,9 @@ pub(in crate::ui::app) fn conflict_window(
         ("Skip a_ll", Choice::SkipAll),
         ("_Cancel", Choice::Cancel),
     ] {
+        if folder && matches!(choice, Choice::OverwriteAll | Choice::SkipAll) {
+            continue;
+        }
         let button = gtk::Button::with_mnemonic(caption);
         let answer = answer.clone();
         let answered = answered.clone();

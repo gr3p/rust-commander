@@ -69,10 +69,10 @@ impl App {
             }
         }
         if !job.conflict_open {
-            if let Ok((src, dst)) = job.conflict_rx.try_recv() {
+            if let Ok(conflict) = job.conflict_rx.try_recv() {
                 job.conflict_open = true;
                 let tx = sender.input_sender().clone();
-                let win = jobs::conflict_window(&src, &dst, &queue.window, move |choice| tx.emit(Msg::QueueConflict(choice)));
+                let win = jobs::conflict_window(conflict, &queue.window, move |choice| tx.emit(Msg::QueueConflict(choice)));
                 // Not modal: the panels stay usable while the queue waits for an answer.
                 win.set_modal(false);
                 win.present();

@@ -103,14 +103,25 @@ struct PendingUnpack {
 
 enum Queued {
     Pack(PathBuf, rust_commander::pack::Options),
-    Sfv(PathBuf),
-    Sum(PathBuf, rust_commander::sum::Kind),
+    Checksum(Checksum),
+}
+
+struct Checksum {
+    root: PathBuf,
+    sources: Vec<PathBuf>,
+    dest: PathBuf,
+    kind: Option<rust_commander::sum::Kind>,
+}
+
+enum Conflict {
+    File(PathBuf, PathBuf),
+    Folder(PathBuf, PathBuf),
 }
 
 struct JobOut {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     progress_tx: mpsc::Sender<Progress>,
-    conflict_tx: mpsc::Sender<(PathBuf, PathBuf)>,
+    conflict_tx: mpsc::Sender<Conflict>,
     answer_rx: mpsc::Receiver<Choice>,
     done_tx: mpsc::Sender<Result<Report, String>>,
 }
@@ -119,7 +130,7 @@ struct Job {
     work: Work,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     progress_rx: mpsc::Receiver<Progress>,
-    conflict_rx: mpsc::Receiver<(PathBuf, PathBuf)>,
+    conflict_rx: mpsc::Receiver<Conflict>,
     answer_tx: mpsc::Sender<Choice>,
     done_rx: mpsc::Receiver<Result<Report, String>>,
     started: Instant,
@@ -2486,6 +2497,44 @@ impl App {
         }
         self.state.navigate(PaneId::Left, left.clone(), true);
         self.reload_pane(PaneId::Left);
+        let previous_status = self.status.clone();
+        let target = right.join("folder-conflict");
+        std::fs::write(&target, "keep").unwrap();
+        self.spawn_transfer(vec![(left.join("sub"), target.clone())], Kind::Copy, sender);
+        for _ in 0..300 {
+            self.poll_job(sender);
+            if self.job.as_ref().is_none_or(|job| job.conflict_open) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let default = self.dialog.as_ref().and_then(|win| win.default_widget()).and_downcast::<gtk::Button>();
+        if default.and_then(|button| button.label()).as_deref() != Some("_Skip") {
+            errors.push("folder overwrite must default to Skip".into());
+        }
+        self.on_msg(Msg::Conflict(Choice::Skip), sender);
+        if !self.wait_job(sender) || !std::fs::read_to_string(&target).is_ok_and(|text| text == "keep") {
+            errors.push("skipping folder overwrite lost the file".into());
+        }
+        let _ = std::fs::remove_file(target);
+        // The original selection must survive a change of focus before confirmation.
+        for (kind, name) in [(0, "note.sfv"), (3, "note.sha256")] {
+            let list = left.join(name);
+            std::fs::write(&list, "old").unwrap();
+            let tab = self.state.tab_mut(PaneId::Left);
+            tab.marked.clear();
+            tab.marked.insert(left.join("note.txt"));
+            self.begin_checksum(kind, sender);
+            self.state.tab_mut(PaneId::Left).marked.clear();
+            self.state.active = PaneId::Right;
+            self.on_submit("", sender);
+            if !self.wait_job(sender) || !std::fs::read_to_string(&list).is_ok_and(|text| text.contains("note.txt")) {
+                errors.push(format!("checksum after panel switch: {name}"));
+            }
+            self.state.active = PaneId::Left;
+            let _ = std::fs::remove_file(list);
+        }
+        self.status = previous_status;
         self.state
             .tab_mut(PaneId::Left)
             .marked

@@ -237,7 +237,12 @@ impl App {
                 // has nothing cached and the name check must wait for the silent mount.
                 hang(&marker);
                 let start = Instant::now();
-                self.check_target(super::Queued::Sum(mount.join("d8"), rust_commander::sum::Kind::Md5), sender);
+                self.check_target(super::Queued::Checksum(super::Checksum {
+                    root: self.state.tab(id).path.clone(),
+                    sources: self.state.selected_paths(id),
+                    dest: mount.join("d8"),
+                    kind: Some(rust_commander::sum::Kind::Md5),
+                }), sender);
                 quick("The checksum name check", start);
                 SMOKE_PHASE.store(9, Ordering::Relaxed);
             }
