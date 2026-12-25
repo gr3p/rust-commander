@@ -738,7 +738,7 @@ const CATALOG: &[Item] = &[
     Item { act: Act::Hotlist, keys: "Ctrl+D", label: "Hotlist", group: Group::Navigate },
     Item { act: Act::Path, keys: "Ctrl+L", label: "Path", group: Group::Navigate },
     Item { act: Act::Open, keys: "Enter", label: "Open", group: Group::Navigate },
-    Item { act: Act::Mark, keys: "Insert", label: "Mark", group: Group::Navigate },
+    Item { act: Act::Mark, keys: "Insert / Shift+Up/Down", label: "Mark", group: Group::Navigate },
     Item { act: Act::MarkStay, keys: "Space", label: "Mark, stay", group: Group::Navigate },
     Item { act: Act::SortName, keys: "Ctrl+F3", label: "Sort by name", group: Group::Navigate },
     Item { act: Act::SortExt, keys: "Ctrl+F4", label: "Sort by extension", group: Group::Navigate },

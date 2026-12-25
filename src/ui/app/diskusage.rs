@@ -23,6 +23,7 @@ const POPUP_AFTER: Duration = Duration::from_millis(300);
 // A count that has read nothing for this long is waiting for a disk or a server.
 const STALL_AFTER: Duration = Duration::from_secs(10);
 const TIMER_EVERY: Duration = Duration::from_millis(250);
+const REMEMBERED: &str = " from the last count. F2 counts again";
 
 pub(in crate::ui::app) struct UsageMode {
     pub tab: usize,
@@ -459,7 +460,8 @@ impl App {
         }
     }
 
-    // A listing arrived. The same folder keeps its numbers, another one ends the mode.
+    // A listing arrived. The same folder keeps its numbers. Another one keeps the mode when an earlier count still
+    // knows every subfolder there, otherwise the mode ends.
     pub(in crate::ui::app) fn usage_after_listing(&mut self, pane: usize) {
         if self.usage_modes[pane].is_none() {
             return;
@@ -469,8 +471,34 @@ impl App {
         } else if self.usage_follow[pane] {
             self.follow_into(pane);
         } else {
-            self.usage_off(pane);
+            self.usage_remembered(pane);
         }
+    }
+
+    fn usage_remembered(&mut self, pane: usize) {
+        let held = self.usage_modes[pane].as_ref().map(|held| (held.view.mode, held.medium));
+        self.usage_off(pane);
+        if self.status.ends_with(REMEMBERED) {
+            self.status.clear();
+        }
+        let Some((mode, medium)) = held else { return };
+        let id = PaneId::from_index(pane);
+        let tab = self.state.tab(id);
+        if tab.feed || tab.packed.is_some() {
+            return;
+        }
+        let known: Vec<_> = tab
+            .entries
+            .iter()
+            .filter(|entry| entry.name.as_ref() != "..")
+            .map(|entry| (entry.os_name(), entry.is_dir(), entry.size))
+            .collect();
+        let Some(view) = View::remembered(&tab.path, mode, &known, &self.usage_cache, Instant::now()) else { return };
+        let total = view.total();
+        self.usage_modes[pane] = Some(UsageMode { tab: self.state.pane(id).active, view, medium });
+        self.apply_usage_sizes(pane);
+        self.touch(id);
+        self.status = format!("Disk usage: {}{REMEMBERED}", format_size(total));
     }
 
     // Ctrl+R: count every folder the pane opens from now on. Pressed again it stops following and keeps the bars.
@@ -709,6 +737,20 @@ impl App {
         self.reload_pane(id);
         self.sync();
 
+        // A folder the count reached, and the way back, keep their sizes without a new count.
+        self.toggle_usage(sender);
+        count(self, 0, errors);
+        for path in [home.join("sub"), home.clone()] {
+            self.state.tab_mut(id).path = path.clone();
+            self.reload_pane(id);
+            self.usage_after_listing(0);
+            if self.usage_valid(0).is_none() || self.usage_scans[0].is_some() {
+                errors.push(format!("usage: sizes forgotten in {}", path.display()));
+            }
+        }
+        self.usage_off(0);
+        self.sync();
+
         // Ctrl+R follows: a folder opened from here is counted on its own.
         self.toggle_usage_follow(sender);
         self.sync();
@@ -733,12 +775,17 @@ impl App {
             errors.push("usage: following did not count the folder it opened".into());
         }
         count(self, 0, errors);
-        // Ctrl+R again stops following and keeps the bars. The next folder ends the mode.
+        // Ctrl+R again stops following and keeps the bars. Back up, the counted folder keeps its sizes without a count.
         self.toggle_usage_follow(sender);
         if self.usage_follow[0] || self.usage_valid(0).is_none() {
             errors.push("usage: Ctrl+R off dropped the bars or kept following".into());
         }
         open_folder(self, home.clone());
+        if self.usage_scans[0].is_some() || self.usage_valid(0).is_none() {
+            errors.push("usage: going back after following counted again or lost the sizes".into());
+        }
+        // A folder no count has reached ends the mode.
+        open_folder(self, PathBuf::from("/"));
         if self.usage_modes[0].is_some() || self.usage_scans[0].is_some() {
             errors.push("usage: counted after following was off".into());
         }
@@ -747,6 +794,7 @@ impl App {
         if shown.contains("Follow folders") || shown.contains("Disk usage off") {
             errors.push(format!("usage: status line kept the mode's steps: {shown:?}"));
         }
+        open_folder(self, home.clone());
         self.reload_pane(id);
         self.sync();
     }

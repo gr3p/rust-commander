@@ -639,7 +639,16 @@ pub struct Hit {
 
 pub struct Cache {
     map: HashMap<(PathBuf, Mode), Cached>,
+    // The folders whose every subfolder got its own number, so the whole folder can be shown again without a count.
+    lists: HashMap<(PathBuf, Mode), Listed>,
     cap: usize,
+}
+
+struct Listed {
+    dirs: HashMap<OsString, u64>,
+    at: Instant,
+    ttl: Duration,
+    stale: bool,
 }
 
 impl Default for Cache {
@@ -650,7 +659,7 @@ impl Default for Cache {
 
 impl Cache {
     pub fn with_cap(cap: usize) -> Self {
-        Self { map: HashMap::new(), cap }
+        Self { map: HashMap::new(), lists: HashMap::new(), cap }
     }
 
     pub fn len(&self) -> usize {
@@ -683,6 +692,41 @@ impl Cache {
                 self.map.remove(&key);
             }
         }
+        self.store_lists(report, mode, ttl, now);
+    }
+
+    // Folders get a node down to NODE_DEPTH, so the root and the two levels below it have all their subfolders.
+    fn store_lists(&mut self, report: &Report, mode: Mode, ttl: Duration, now: Instant) {
+        let Some((root, _)) = report.nodes.first() else { return };
+        // Past the node cap deeper folders count for their parent, and a list could miss a subfolder.
+        if report.nodes.len() >= MAX_NODES {
+            return;
+        }
+        let base = root.components().count();
+        let mut lists: HashMap<PathBuf, HashMap<OsString, u64>> = HashMap::new();
+        for (path, _) in &report.nodes {
+            if path.components().count().saturating_sub(base) < NODE_DEPTH as usize {
+                lists.entry(path.clone()).or_default();
+            }
+        }
+        for (path, bytes) in report.nodes.iter().skip(1) {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                if let Some(list) = lists.get_mut(parent) {
+                    list.insert(name.to_os_string(), *bytes);
+                }
+            }
+        }
+        for (path, dirs) in lists {
+            self.lists.insert((path, mode), Listed { dirs, at: now, ttl, stale: false });
+        }
+        if self.lists.len() > self.cap {
+            let mut ages: Vec<_> = self.lists.iter().map(|(key, listed)| (listed.at, key.clone())).collect();
+            ages.sort_by_key(|(at, _)| *at);
+            let drop = self.lists.len() - self.cap + self.cap / 10;
+            for (_, key) in ages.into_iter().take(drop) {
+                self.lists.remove(&key);
+            }
+        }
     }
 
     pub fn get(&self, path: &Path, mode: Mode, now: Instant) -> Option<Hit> {
@@ -698,15 +742,22 @@ impl Cache {
                 cached.stale = true;
             }
         }
+        for ((key, _), listed) in self.lists.iter_mut() {
+            if path.starts_with(key) {
+                listed.stale = true;
+            }
+        }
     }
 
     /// `path` was removed or replaced. Whatever was kept below it is wrong.
     pub fn forget_below(&mut self, path: &Path) {
         self.map.retain(|(key, _), _| !(key.starts_with(path) && key != path));
+        self.lists.retain(|(key, _), _| !key.starts_with(path));
     }
 
     pub fn clear(&mut self) {
         self.map.clear();
+        self.lists.clear();
     }
 }
 
@@ -788,6 +839,29 @@ impl View {
         let mut view = Self { path: path.to_path_buf(), mode, partial: true, stale: true, items, total: 0 };
         view.total = view.sum();
         view
+    }
+
+    /// The whole folder from an earlier count, while that count is fresh. None when the cache does not know every
+    /// subfolder. A folder that was not there at the count gets no bar.
+    pub fn remembered(path: &Path, mode: Mode, entries: &[(&OsStr, bool, u64)], cache: &Cache, now: Instant) -> Option<Self> {
+        let listed = cache.lists.get(&(path.to_path_buf(), mode))?;
+        if now.saturating_duration_since(listed.at) > listed.ttl {
+            return None;
+        }
+        let items = entries
+            .iter()
+            .map(|(name, is_dir, len)| {
+                let item = match (is_dir, listed.dirs.get(*name)) {
+                    (true, Some(bytes)) => Item { bytes: *bytes, foreign: false, known: true, open: false },
+                    (true, None) => Item { bytes: 0, foreign: true, known: true, open: false },
+                    (false, _) => Item { bytes: *len, foreign: false, known: true, open: false },
+                };
+                (name.to_os_string(), item)
+            })
+            .collect();
+        let mut view = Self { path: path.to_path_buf(), mode, partial: false, stale: listed.stale, items, total: 0 };
+        view.total = view.sum();
+        Some(view)
     }
 
     fn sum(&self) -> u64 {
@@ -1284,6 +1358,31 @@ mod tests {
         assert_eq!(view.cell("known").unwrap().bytes, 3 * MIN_CACHED);
         assert!(view.cell("other").is_none());
         assert_eq!(view.cell("file").unwrap().bytes, 10);
+    }
+
+    #[test]
+    fn remembered_view_covers_the_counted_levels_until_it_expires() {
+        let now = Instant::now();
+        let mut cache = Cache::default();
+        let nodes = [("/r", 120), ("/r/a", 100), ("/r/b", 3), ("/r/a/x", 60), ("/r/a/x/deep", 40), ("/r/a/x/deep/deeper", 1)];
+        cache.store(&report_of(&nodes), Mode::DISK, false, now);
+        let entries = [(OsStr::new("x"), true, 0), (OsStr::new("new"), true, 0), (OsStr::new("f"), false, 40)];
+        let view = View::remembered(Path::new("/r/a"), Mode::DISK, &entries, &cache, now).unwrap();
+        assert!(!view.partial && !view.stale);
+        assert_eq!(view.cell("x").unwrap().bytes, 60);
+        assert!(view.cell("new").unwrap().foreign);
+        assert_eq!(view.total(), 100);
+        // Small folders count too, and the level below the root's grandchildren is not complete.
+        let root = View::remembered(Path::new("/r"), Mode::DISK, &[(OsStr::new("b"), true, 0)], &cache, now).unwrap();
+        assert_eq!(root.cell("b").unwrap().bytes, 3);
+        assert!(View::remembered(Path::new("/r/a/x"), Mode::DISK, &[], &cache, now).is_some());
+        assert!(View::remembered(Path::new("/r/a/x/deep"), Mode::DISK, &[], &cache, now).is_none());
+        assert!(View::remembered(Path::new("/r/a"), Mode::DISK, &entries, &cache, now + TTL + Duration::from_secs(1)).is_none());
+        cache.touch(Path::new("/r/a/x/file"));
+        assert!(View::remembered(Path::new("/r/a"), Mode::DISK, &entries, &cache, now).unwrap().stale);
+        cache.forget_below(Path::new("/r/a"));
+        assert!(View::remembered(Path::new("/r/a"), Mode::DISK, &entries, &cache, now).is_none());
+        assert!(View::remembered(Path::new("/r"), Mode::DISK, &[], &cache, now).is_some());
     }
 
     #[test]

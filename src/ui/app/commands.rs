@@ -415,7 +415,7 @@ impl App {
         let marked = self.state.selected_paths(self.state.active);
         let sources = if row_only || marked.len() < 2 { vec![path] } else { marked };
         let dest = self.archive_dest(&sources, here);
-        self.ask_pack(&sources, &dest, sender.input_sender().clone());
+        self.ask_pack(&sources, &dest, here, sender.input_sender().clone());
     }
 
     fn trash_one(&mut self, sender: &ComponentSender<Self>) {

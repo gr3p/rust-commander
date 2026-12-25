@@ -1264,6 +1264,8 @@ impl App {
             Key::Right | Key::KP_Right if self.thumbs_shown() => self.move_list(1),
             Key::Left | Key::KP_Left if self.state.quick_view => self.step_quick_image(-1),
             Key::Right | Key::KP_Right if self.state.quick_view => self.step_quick_image(1),
+            Key::Up | Key::KP_Up if shift => self.mark_and_move(-self.row_step(false)),
+            Key::Down | Key::KP_Down if shift => self.mark_and_move(self.row_step(false)),
             Key::Up | Key::KP_Up => self.move_list(-self.row_step(false)),
             Key::Down | Key::KP_Down => self.move_list(self.row_step(false)),
             Key::Page_Up | Key::KP_Page_Up => self.move_list(-self.row_step(true)),
@@ -2535,6 +2537,15 @@ impl App {
             let _ = std::fs::remove_file(list);
         }
         self.status = previous_status;
+        self.state.active = PaneId::Left;
+        self.state.tab_mut(PaneId::Left).marked.clear();
+        self.state.set_cursor(2);
+        self.on_key(Key::Up, ModifierType::SHIFT_MASK, sender);
+        self.on_key(Key::Down, ModifierType::SHIFT_MASK, sender);
+        if self.state.tab(PaneId::Left).marked.len() != 2 || self.state.tab(PaneId::Left).cursor != 2 {
+            errors.push(format!("Shift+arrows mark: {:?}", self.state.tab(PaneId::Left).marked));
+        }
+        self.state.tab_mut(PaneId::Left).marked.clear();
         self.state
             .tab_mut(PaneId::Left)
             .marked
@@ -2554,7 +2565,7 @@ impl App {
             errors.push("pack destination suggestion".into());
         }
         self.on_key(Key::F5, ModifierType::ALT_MASK, sender);
-        if self.dialog.is_none() {
+        if self.dialog.as_ref().and_then(|win| win.title()).as_deref() != Some("Pack") {
             errors.push("Alt+F5 pack dialog".into());
         }
         self.close_dialog();
@@ -2568,7 +2579,7 @@ impl App {
             ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
             sender,
         );
-        if self.dialog.is_none() {
+        if self.dialog.as_ref().and_then(|win| win.title()).as_deref() != Some("Pack here") {
             errors.push("Ctrl+Shift+F5 pack dialog".into());
         }
         self.close_dialog();
@@ -3579,6 +3590,15 @@ impl App {
     fn move_list(&mut self, delta: isize) {
         self.state.move_cursor(delta);
         self.focus_list();
+    }
+
+    // Shift+Up/Down: like Insert, the row under the cursor is marked or unmarked, then the cursor moves on.
+    fn mark_and_move(&mut self, delta: isize) {
+        let id = self.state.active;
+        let index = self.state.tab(id).cursor;
+        self.state.toggle_mark_stay();
+        self.paint_mark(id, index);
+        self.move_list(delta);
     }
 
     fn focus_list(&self) {

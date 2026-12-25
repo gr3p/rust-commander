@@ -56,6 +56,10 @@ pub fn read_dir_while(path: &Path, stop: impl Fn() -> bool) -> io::Result<Vec<En
             Ok(name) => (name, None),
             Err(raw) => (raw.to_string_lossy().into_owned(), Some(raw.into_boxed_os_str())),
         };
+        // A pack, copy or save in progress writes here first. It shows once it has its real name.
+        if name.starts_with(crate::ops::PARTIAL) {
+            continue;
+        }
         // statx on the directory fd, not a path walk from /. A file deleted meanwhile is left out.
         let meta = match item.metadata() {
             Ok(meta) => meta,
@@ -531,6 +535,15 @@ mod tests {
 
     fn hit(pattern: &str, name: &str) -> bool {
         wildcard_match(&pattern.chars().collect::<Vec<_>>(), name)
+    }
+
+    #[test]
+    fn listing_leaves_out_files_still_being_written() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".rust-commander-partial-abc.zip"), b"half").unwrap();
+        std::fs::write(dir.path().join(".hidden"), b"").unwrap();
+        let names: Vec<String> = super::read_dir(dir.path()).unwrap().iter().map(|e| e.name.to_string()).collect();
+        assert_eq!(names, ["..", ".hidden"]);
     }
 
     #[test]

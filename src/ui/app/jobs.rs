@@ -623,16 +623,16 @@ impl App {
             return;
         }
         let dest = self.pack_suggestion(here);
-        self.ask_pack(&sources, &dest, sender.input_sender().clone());
+        self.ask_pack(&sources, &dest, here, sender.input_sender().clone());
     }
 
-    pub(in crate::ui::app) fn ask_pack(&mut self, sources: &[PathBuf], dest: &str, tx: relm4::Sender<Msg>) {
+    pub(in crate::ui::app) fn ask_pack(&mut self, sources: &[PathBuf], dest: &str, here: bool, tx: relm4::Sender<Msg>) {
         use rust_commander::pack::{self, Format, Options};
         self.close_dialog();
         self.pack_sources = sources.to_vec();
         self.pack_from = self.state.tab(self.state.active).path.clone();
         let win = gtk::Window::new();
-        win.set_title(Some("Pack"));
+        win.set_title(Some(pack_title(here)));
         win.set_modal(true);
         win.set_transient_for(Some(&self.shell.window));
         win.set_default_width(480);
@@ -649,6 +649,20 @@ impl App {
         filename.set_text(dest_path.file_name().map(|name| name.to_string_lossy()).as_deref().unwrap_or("archive.zip"));
         let location = gtk::Entry::new();
         location.set_text(dest_path.parent().map(|dir| dir.display().to_string()).as_deref().unwrap_or(""));
+        let target = gtk::Label::new(None);
+        target.set_xalign(0.0);
+        target.set_selectable(true);
+        target.set_wrap(true);
+        target.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        target.add_css_class("dim-label");
+        let show_target = {
+            let (filename, location, target) = (filename.clone(), location.clone(), target.clone());
+            move || target.set_text(&pack_target_text(location.text().trim(), filename.text().trim()))
+        };
+        show_target();
+        let show = show_target.clone();
+        filename.connect_changed(move |_| show());
+        location.connect_changed(move |_| show_target());
         const FORMATS: [Format; 3] = [Format::Zip, Format::SevenZ, Format::Rar];
         let format = gtk::DropDown::from_strings(&["ZIP", "7z", "RAR"]);
         let start = pack::format_of(&dest_path).and_then(|have| FORMATS.iter().position(|f| *f == have)).unwrap_or(0);
@@ -714,7 +728,7 @@ impl App {
         error.set_visible(false);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_margin_top(6);
-        let ok = gtk::Button::with_mnemonic("_Pack");
+        let ok = gtk::Button::with_mnemonic(if here { "_Pack here" } else { "_Pack" });
         let (name_ok, place_ok, level_ok, password_ok, repeat_ok, volume_ok, error_ok, tx_ok) =
             (filename.clone(), location.clone(), level.clone(), password.clone(), repeat.clone(), volume.clone(), error.clone(), tx.clone());
         crate::ui::shell::on_close_click(&ok, move || {
@@ -774,6 +788,7 @@ impl App {
         column.append(&filename);
         column.append(&heading("Target location"));
         column.append(&location);
+        column.append(&target);
         column.append(&options);
         column.append(&heading("Split"));
         column.append(&volume);
@@ -1550,6 +1565,18 @@ impl Start {
 }
 
 const ZIP_SPLIT: &str = "Not supported";
+
+pub(in crate::ui::app) fn pack_title(here: bool) -> &'static str {
+    if here { "Pack here" } else { "Pack" }
+}
+
+// The full path the archive gets, so it is clear which panel it lands in.
+pub(in crate::ui::app) fn pack_target_text(place: &str, name: &str) -> String {
+    if place.is_empty() || name.is_empty() {
+        return "Saves to: choose a file name and a target location".into();
+    }
+    format!("Saves to: {}", Path::new(place).join(name).display())
+}
 
 fn focus_filename(entry: &gtk::Entry) {
     entry.grab_focus();

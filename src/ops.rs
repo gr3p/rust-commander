@@ -242,7 +242,7 @@ fn one(
                 }
             }
             // A copy or cross-device move must finish beside the old file before replacing it.
-            let staging = tempfile::Builder::new().prefix(".rust-commander-partial-")
+            let staging = tempfile::Builder::new().prefix(PARTIAL)
                 .tempdir_in(dest.parent().unwrap_or(Path::new(".")))?;
             let folder = staging.path().join("folder");
             let mut removals = Vec::new();
@@ -273,7 +273,7 @@ fn one(
         if target.existing.is_some() {
             // Made beside the old file first: a disk without links (FAT) must not cost the old file.
             let temp = tempfile::Builder::new()
-                .prefix(".rust-commander-partial-")
+                .prefix(PARTIAL)
                 .make_in(dest.parent().unwrap_or_else(|| Path::new(".")), |path| std::os::unix::fs::symlink(&link, path))?
                 .into_temp_path();
             target.commit(&temp)?;
@@ -682,6 +682,9 @@ fn try_reflink(src: &File, dst: &File) -> bool {
     unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) == 0 }
 }
 
+/// Our in-progress files and folders start with this. Listings leave them out until they get their real name.
+pub const PARTIAL: &str = ".rust-commander-partial-";
+
 pub(crate) fn temporary_file(dest: &Path, mode: u32) -> io::Result<tempfile::NamedTempFile> {
     use std::os::unix::fs::PermissionsExt;
     let mut suffix = std::ffi::OsString::new();
@@ -690,7 +693,7 @@ pub(crate) fn temporary_file(dest: &Path, mode: u32) -> io::Result<tempfile::Nam
         suffix.push(ext);
     }
     tempfile::Builder::new()
-        .prefix(".rust-commander-partial-")
+        .prefix(PARTIAL)
         .suffix(&suffix)
         .permissions(fs::Permissions::from_mode(mode))
         .tempfile_in(dest.parent().unwrap_or_else(|| Path::new(".")))

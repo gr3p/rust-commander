@@ -121,6 +121,7 @@ The panel with focus is the source, the other is the target. Press F1 for all co
 | --- | --- |
 | Tab | Switch panel |
 | Space / Insert | Mark / mark and move on |
+| Shift+Up / Shift+Down | Mark or unmark the row and move up or down |
 | + / − | Mark / unmark visible files in the active panel. `*` matches any sequence and `?` one character. Patterns match the whole name, ignoring case. Folders and filtered-out marks are untouched. |
 | Ctrl+B | Compare exactly one marked regular file in each panel, without falling back to the cursor |
 | Ctrl+Shift+I | Image Compress: preview size savings, then create copies or replace images |

@@ -310,7 +310,7 @@ fn pack_volumes(
     let Some(parent) = dest.parent() else {
         return Err(Fail::Message("missing destination folder".into()));
     };
-    let staging = tempfile::Builder::new().prefix(".rust-commander-partial-").tempdir_in(parent)?;
+    let staging = tempfile::Builder::new().prefix(crate::ops::PARTIAL).tempdir_in(parent)?;
     let staged = staging.path().join(dest.file_name().unwrap_or(std::ffi::OsStr::new("archive")));
     let packed = run_tool(format, bin, sources, cwd, &staged, level, password, Some(bytes), cancel, progress);
     let moved = packed.and_then(|files| {
