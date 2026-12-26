@@ -1217,6 +1217,10 @@ impl App {
             }
             return;
         }
+        if let Some(sign) = shift_arrow(key, mods) {
+            self.mark_and_move(sign * self.row_step(false));
+            return;
+        }
         match key {
             Key::plus | Key::KP_Add => self.ask_pattern(true),
             Key::minus | Key::KP_Subtract => self.ask_pattern(false),
@@ -1264,8 +1268,6 @@ impl App {
             Key::Right | Key::KP_Right if self.thumbs_shown() => self.move_list(1),
             Key::Left | Key::KP_Left if self.state.quick_view => self.step_quick_image(-1),
             Key::Right | Key::KP_Right if self.state.quick_view => self.step_quick_image(1),
-            Key::Up | Key::KP_Up if shift => self.mark_and_move(-self.row_step(false)),
-            Key::Down | Key::KP_Down if shift => self.mark_and_move(self.row_step(false)),
             Key::Up | Key::KP_Up => self.move_list(-self.row_step(false)),
             Key::Down | Key::KP_Down => self.move_list(self.row_step(false)),
             Key::Page_Up | Key::KP_Page_Up => self.move_list(-self.row_step(true)),
@@ -2539,11 +2541,33 @@ impl App {
         self.status = previous_status;
         self.state.active = PaneId::Left;
         self.state.tab_mut(PaneId::Left).marked.clear();
-        self.state.set_cursor(2);
-        self.on_key(Key::Up, ModifierType::SHIFT_MASK, sender);
+        self.state.set_cursor(1);
+        let rows = |app: &Self| {
+            let tab = app.state.tab(PaneId::Left);
+            let marked: Vec<usize> = app
+                .state
+                .visible(PaneId::Left)
+                .iter()
+                .enumerate()
+                .filter(|(_, idx)| tab.marked.contains(&AppState::entry_mark(tab, &tab.entries[**idx])))
+                .map(|(row, _)| row)
+                .collect();
+            (marked, tab.cursor)
+        };
+        // Each press toggles the row it leaves, so going back up unmarks the rows again.
         self.on_key(Key::Down, ModifierType::SHIFT_MASK, sender);
-        if self.state.tab(PaneId::Left).marked.len() != 2 || self.state.tab(PaneId::Left).cursor != 2 {
-            errors.push(format!("Shift+arrows mark: {:?}", self.state.tab(PaneId::Left).marked));
+        self.on_key(Key::Down, ModifierType::SHIFT_MASK, sender);
+        if rows(self) != (vec![1, 2], 3) {
+            errors.push(format!("Shift+Down marks: {:?}", rows(self)));
+        }
+        self.on_key(Key::Up, ModifierType::SHIFT_MASK, sender);
+        self.on_key(Key::Up, ModifierType::SHIFT_MASK | ModifierType::LOCK_MASK, sender);
+        if rows(self) != (vec![1, 3], 1) {
+            errors.push(format!("Shift+Up marks: {:?}", rows(self)));
+        }
+        self.on_key(Key::Down, ModifierType::empty(), sender);
+        if rows(self) != (vec![1, 3], 2) {
+            errors.push(format!("plain Down changed marks: {:?}", rows(self)));
         }
         self.state.tab_mut(PaneId::Left).marked.clear();
         self.state
@@ -3981,6 +4005,20 @@ fn drive_slot(key: Key) -> Option<usize> {
     })
 }
 
+// Shift+Up/Down marks the row and moves: -1 up, 1 down. Caps Lock and Num Lock do not matter.
+fn shift_arrow(key: Key, mods: ModifierType) -> Option<isize> {
+    if !mods.contains(ModifierType::SHIFT_MASK)
+        || mods.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK)
+    {
+        return None;
+    }
+    match key {
+        Key::Up | Key::KP_Up => Some(-1),
+        Key::Down | Key::KP_Down => Some(1),
+        _ => None,
+    }
+}
+
 fn released(name: &str, result: Result<(), String>) -> String {
     match result {
         Ok(()) => format!("{name} can be removed"),
@@ -4084,5 +4122,27 @@ mod path_complete {
     #[test]
     fn tilde_opens_home() {
         assert_eq!(complete_path(std::path::Path::new("/"), "~").unwrap(), "~/");
+    }
+}
+
+#[cfg(test)]
+mod keys {
+    use super::shift_arrow;
+    use relm4::gtk::gdk::{Key, ModifierType};
+
+    #[test]
+    fn shift_arrows_mark_and_other_chords_do_not() {
+        let shift = ModifierType::SHIFT_MASK;
+        assert_eq!(shift_arrow(Key::Up, shift), Some(-1));
+        assert_eq!(shift_arrow(Key::Down, shift), Some(1));
+        assert_eq!(shift_arrow(Key::KP_Up, shift), Some(-1));
+        assert_eq!(shift_arrow(Key::KP_Down, shift), Some(1));
+        assert_eq!(shift_arrow(Key::Up, shift | ModifierType::LOCK_MASK), Some(-1));
+        // Plain arrows only move, and the other chords keep their own meaning.
+        assert_eq!(shift_arrow(Key::Up, ModifierType::empty()), None);
+        assert_eq!(shift_arrow(Key::Down, shift | ModifierType::CONTROL_MASK), None);
+        assert_eq!(shift_arrow(Key::Down, shift | ModifierType::ALT_MASK), None);
+        assert_eq!(shift_arrow(Key::Up, shift | ModifierType::SUPER_MASK), None);
+        assert_eq!(shift_arrow(Key::Left, shift), None);
     }
 }

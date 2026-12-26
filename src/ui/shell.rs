@@ -1844,6 +1844,9 @@ mod tests {
         assert_eq!(window_size_key(Key::Up, ModifierType::SUPER_MASK | ModifierType::ALT_MASK), None);
         assert_eq!(window_size_key(Key::Up, ModifierType::SUPER_MASK | ModifierType::SHIFT_MASK), None);
         assert_eq!(window_size_key(Key::Left, ModifierType::SUPER_MASK), None);
+        // Shift+arrows reach the file list, where they mark rows.
+        assert_eq!(window_size_key(Key::Up, ModifierType::SHIFT_MASK), None);
+        assert_eq!(window_size_key(Key::Down, ModifierType::SHIFT_MASK), None);
     }
 
     #[test]
